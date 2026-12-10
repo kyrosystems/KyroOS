@@ -27,11 +27,12 @@ int main(int argc, char **argv) {
     printf("  \033[1;33mPCI Location\033[0m  : %02x:%02x.%x (Vendor: 0x%04x, Device: 0x%04x)\n",
            info.bus, info.slot, info.func, info.vendor_id, info.device_id);
 
+    print("  Renderer      : KyroVK (software, CPU)\n");
     uint64_t vram_mb = info.vram_size_bytes / (1024 * 1024);
     if (vram_mb >= 1024) {
-        printf("  \033[1;33mDedicated VRAM\033[0m: %llu MB (~%llu GB)\n", vram_mb, vram_mb / 1024);
+        printf("  \033[1;33mPCI aperture  \033[0m: %llu MB (~%llu GB)\n", vram_mb, vram_mb / 1024);
     } else {
-        printf("  \033[1;33mDedicated VRAM\033[0m: %llu MB\n", vram_mb);
+        printf("  \033[1;33mPCI aperture  \033[0m: %llu MB\n", vram_mb);
     }
 
     if (info.bar0_base) {

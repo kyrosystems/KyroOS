@@ -1,4 +1,5 @@
 #include "GL/gl.h"
+#include <kyrovk.h>
 #include <kyroos_gfx.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -49,6 +50,16 @@ void gl_rasterize_triangle(const gl_vertex_t *v0, const gl_vertex_t *v1, const g
     // Backface culling
     if (glIsEnabled(GL_CULL_FACE) && area < 0.0f) return;
 
+    // Flat faces, including gears, share KyroVK's incremental depth rasterizer.
+    if (v0->r == v1->r && v0->r == v2->r && v0->g == v1->g && v0->g == v2->g &&
+        v0->b == v1->b && v0->b == v2->b) {
+        uint32_t color = 0xff000000u | ((uint32_t)(v0->r*255)&255)<<16 |
+                         ((uint32_t)(v0->g*255)&255)<<8 | ((uint32_t)(v0->b*255)&255);
+        VkVertex3D a = {x0,y0,v0->sz,color}, b = {x1,y1,v1->sz,color}, c = {x2,y2,v2->sz,color};
+        kyrovk_triangle(&a,area > 0 ? &b : &c,area > 0 ? &c : &b,depth_test ? depth_buf : NULL,true);
+        return;
+    }
+    uint32_t pitch = gfx_get_pitch()/4;
     float inv_area = 1.0f / area;
 
     // Bounding box
@@ -95,7 +106,7 @@ void gl_rasterize_triangle(const gl_vertex_t *v0, const gl_vertex_t *v1, const g
                     uint32_t ig = (uint32_t)(g * 255.0f) & 0xFF;
                     uint32_t ib = (uint32_t)(b * 255.0f) & 0xFF;
 
-                    color_buf[idx] = 0xFF000000 | (ir << 16) | (ig << 8) | ib;
+                    color_buf[(size_t)y*pitch+x] = 0xFF000000 | (ir << 16) | (ig << 8) | ib;
                 }
             }
         }
@@ -123,7 +134,7 @@ void gl_rasterize_line(const gl_vertex_t *v0, const gl_vertex_t *v1) {
 
     while (1) {
         if (x0 >= 0 && (uint32_t)x0 < width && y0 >= 0 && (uint32_t)y0 < height) {
-            color_buf[y0 * width + x0] = c;
+            color_buf[(size_t)y0 * (gfx_get_pitch()/4) + x0] = c;
         }
         if (x0 == x1 && y0 == y1) break;
         e2 = 2 * err;

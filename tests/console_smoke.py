@@ -28,7 +28,10 @@ def main():
     ap.add_argument('--uefi-vars', type=Path)
     ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
     ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
+    ap.add_argument('--bench',action='store_true',help='Only run the 24-frame gears benchmark')
     args = ap.parse_args()
+    if args.bench and args.installer:
+        ap.error('choose one mode')
     if args.installer:
         if args.user != 'root':
             ap.error('--installer requires root in the guest')
@@ -48,6 +51,8 @@ def main():
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.bench:
+        out = out / ('bench-' + iso.stem)
     if disk:
         out = out / phase
     out.mkdir(parents=True, exist_ok=True)
@@ -127,6 +132,11 @@ def run(args, disk=None, phase='live'):
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if args.bench:
+            enter('gears --bench')
+            wait_log('GEARS_BENCH ', 60)
+            print(next(line for line in log.read_text(errors='replace').splitlines() if 'GEARS_BENCH ' in line))
+            return
         if phase == 'install':
             enter('installer --yes')
             wait_log('installed successfully!', 100)
@@ -211,6 +221,19 @@ def run(args, disk=None, phase='live'):
         assert sum(a != b for a,b in zip(*frames)) > 5000, 'gears animation stalled'
         type_keys(['q'])
         wait_log('gears: stopped', 5)
+        enter('vkcube')
+        wait_log('vkcube: swapchain ready', 8)
+        scenes = []
+        for i in range(2):
+            time.sleep(1.3)
+            shot = out / f'vkcube{i}.ppm'
+            qmp('screendump', {'filename': str(shot)})
+            _, dims, _, pixels = shot.read_bytes().split(b'\n', 3)
+            width,height = map(int,dims.split())
+            scenes.append(pixels[width*3*60:width*3*(height-140)])
+        assert sum(a != b for a,b in zip(*scenes)) > 5000, 'Vulkan scene stalled'
+        type_keys(['q'])
+        wait_log('Vulkan demo closed successfully.', 5)
         if args.user == 'root':
             enter('insmod hello')
             wait_log('Hello from the example', 5)

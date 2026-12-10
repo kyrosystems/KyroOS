@@ -1,4 +1,5 @@
 #include "kyroos_gfx.h"
+#include <kyrovk.h>
 #include <display.h>
 #include <sysnum.h>
 #include <stddef.h>
@@ -35,6 +36,8 @@ int gfx_init(void) {
     raw_syscall(SYS_DISPLAY_CTL, DISPLAY_REGISTER, 0, 0);
     display_surface_info_t surface;
     if (raw_syscall(SYS_DISPLAY_CTL, DISPLAY_CREATE, (long)&surface, 0) == 0) {
+        if (!surface.width || !surface.height || surface.pitch % 4 ||
+            surface.width > surface.pitch/4) return -1;
         size_t required = (size_t)surface.pitch * surface.height;
         if (!backbuffer || backbuffer_size < required) {
             long memory = raw_syscall(SYS_SBRK, required, 0, 0);
@@ -49,21 +52,14 @@ int gfx_init(void) {
     if (raw_syscall(SYS_GFX_GET_FB_INFO, (long)&fb_info, 0, 0) == 0) {
         if (fb_info.buffer != NULL && fb_info.width > 0 && fb_info.height > 0) {
             size_t required = (size_t)fb_info.pitch * fb_info.height;
-            if (fb_info.bpp != 32 || fb_info.pitch < fb_info.width * 4) return -1;
+            if (fb_info.bpp != 32 || fb_info.pitch % 4 || fb_info.width > fb_info.pitch/4)
+                return -1;
+            window_surface = false;
             if (backbuffer && backbuffer_size >= required) return 0;
+            long addr = raw_syscall(SYS_SBRK, required, 0, 0);
+            if (addr <= 0) return -1;
+            backbuffer = (uint32_t *)addr;
             backbuffer_size = required;
-            // Allocate backbuffer using sbrk or direct buffer pointer
-            void *cur_brk = (void *)raw_syscall(SYS_SBRK, 0, 0, 0);
-            if ((int64_t)cur_brk > 0) {
-                void *new_brk = (void *)raw_syscall(SYS_SBRK, backbuffer_size + 4096, 0, 0);
-                if ((int64_t)new_brk > 0) {
-                    backbuffer = (uint32_t *)cur_brk;
-                }
-            }
-            if (!backbuffer) {
-                // Fallback to rendering directly into framebuffer
-                backbuffer = (uint32_t *)fb_info.buffer;
-            }
             return 0; // Success
         }
     }
@@ -90,10 +86,7 @@ void gfx_clear(uint32_t color) {
     if (!fb_info.buffer) return;
     uint32_t *buf = gfx_get_buffer();
     size_t pixels = ((size_t)fb_info.pitch / 4) * fb_info.height;
-    __asm__ __volatile__("rep stosl"
-                         : "+D"(buf), "+c"(pixels)
-                         : "a"(color)
-                         : "memory");
+    kyrovk_fill(buf,pixels,color);
 }
 
 static bool s_clip_active = false;
@@ -178,18 +171,24 @@ void gfx_draw_line(int x0, int y0, int x1, int y1, uint32_t color) {
 }
 
 void gfx_flip(void) {
-    if (window_surface) {
-        raw_syscall(SYS_DISPLAY_CTL, DISPLAY_PRESENT, (long)backbuffer, 0);
-        return;
+    kyrovk_present();
+}
+
+int gfx_platform_present(void) {
+    if (window_surface)
+        return (int)raw_syscall(SYS_DISPLAY_CTL, DISPLAY_PRESENT, (long)backbuffer, 0);
+    if (!fb_info.buffer || !backbuffer) return -1;
+    if (backbuffer == (uint32_t *)fb_info.buffer) return 0;
+    typedef uint32_t block __attribute__((vector_size(16),aligned(1),may_alias));
+    size_t bytes = (size_t)fb_info.pitch * fb_info.height;
+    const block *src = (const block *)backbuffer;
+    block *dst = (block *)fb_info.buffer;
+    size_t i = 0;
+    for (; i+4 <= bytes/16; i+=4) {
+        dst[i]=src[i]; dst[i+1]=src[i+1]; dst[i+2]=src[i+2]; dst[i+3]=src[i+3];
     }
-    if (!fb_info.buffer || !backbuffer || backbuffer == (uint32_t *)fb_info.buffer) return;
-    uint64_t *dst = (uint64_t *)fb_info.buffer;
-    const uint64_t *src = (const uint64_t *)backbuffer;
-    size_t words = ((size_t)fb_info.pitch * fb_info.height) / sizeof(uint64_t);
-    __asm__ __volatile__("rep movsq"
-                         : "+D"(dst), "+S"(src), "+c"(words)
-                         :
-                         : "memory");
+    for (size_t x=i*4; x<bytes/4; x++) ((uint32_t *)fb_info.buffer)[x]=backbuffer[x];
+    return 0;
 }
 
 int gfx_poll_event(gfx_event_t *event) {

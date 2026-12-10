@@ -72,13 +72,13 @@ static inline uint32_t shade_color(uint32_t color, float intensity) {
 int main(int argc, char **argv) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
         print("Usage: vkcube\n");
-        print("KyroOS Vulkan 1.1 3D Spinning Cube Demo with Solid Shading and Depth Buffer.\n");
+        print("KyroVK CPU 3D Spinning Cube Demo with Solid Shading and Depth Buffer.\n");
         print("Controls: 'q' or Esc to exit, Space to toggle wireframe/solid.\n");
         print_flush();
         return 0;
     }
 
-    print("Initializing Vulkan 1.1 on KyroOS...\n");
+    print("Initializing KyroVK on KyroOS...\n");
 
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
 
     VkSwapchainCreateInfoKHR sc_info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-        .imageExtent = { .width = 1024, .height = 768 }
+        .imageExtent = { .width = 0, .height = 0 }
     };
 
     VkSwapchainKHR swapchain;
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     bool solid_mode = true;
 
     uint64_t last_time = get_ticks();
-    uint32_t fps = 60;
+    uint32_t fps = 0;
     uint32_t frame_count = 0;
     uint64_t fps_timer = last_time;
 
@@ -170,14 +170,16 @@ int main(int argc, char **argv) {
     const float lx = 0.57735f, ly = 0.57735f, lz = 0.57735f;
 
     gfx_event_t drain_ev;
-    while (gfx_poll_event(&drain_ev)) {}
+    while (gfx_poll_event(&drain_ev) > 0) {}
 
+    print("vkcube: swapchain ready\n");
+    print_flush();
     // Render loop
     while (running) {
         // Poll input events
         gfx_event_t ev;
         memset(&ev, 0, sizeof(ev));
-        while (gfx_poll_event(&ev)) {
+        while (gfx_poll_event(&ev) > 0) {
             if (ev.type == GFX_EVENT_KEY_DOWN) {
                 char c = (char)ev.data1;
                 if (c == 'q' || c == 'Q' || c == 27 || ev.data1 == 27 || c == 3) {
@@ -197,7 +199,7 @@ int main(int argc, char **argv) {
         // Top Vulkan Header
         gfx_draw_rect(0, 0, screen_w, 42, 0xFF1A202C);
         gfx_draw_rect(0, 41, screen_w, 2, 0xFFE03131); // Vulkan Red accent line
-        gfx_draw_string(24, 14, "KyroOS Vulkan 1.1 - 3D Spinning Cube", 0xFFFFFFFF, 0);
+        gfx_draw_string(24, 14, "KyroVK CPU - 3D Spinning Cube", 0xFFFFFFFF, 0);
         gfx_draw_string(screen_w - 300, 14, "[ Q/Esc: Exit | Space: Toggle ]", 0xFFA0AEC0, 0);
 
         // Rotation angles
@@ -284,11 +286,10 @@ int main(int argc, char **argv) {
         // FPS & Performance HUD
         uint64_t cur_time = get_ticks();
         uint32_t frame_time_ms = (uint32_t)((cur_time - last_time) * 10);
-        if (frame_time_ms == 0) frame_time_ms = 16;
         last_time = cur_time;
         frame_count++;
         if (cur_time - fps_timer >= 100) {
-            fps = frame_count;
+            fps = frame_count * 100 / (cur_time - fps_timer);
             frame_count = 0;
             fps_timer = cur_time;
         }
@@ -303,7 +304,7 @@ int main(int argc, char **argv) {
         snprintf(hud_buf, sizeof(hud_buf), "FPS: %d (%d ms/frame)", fps, frame_time_ms);
         gfx_draw_string(hud_x + 12, hud_y + 12, hud_buf, 0xFF48BB78, 0); // Green
 
-        gfx_draw_string(hud_x + 12, hud_y + 34, "Driver: KyroVK Software 1.1", 0xFFE2E8F0, 0);
+        gfx_draw_string(hud_x + 12, hud_y + 34, "Driver: KyroVK Software CPU", 0xFFE2E8F0, 0);
 
         snprintf(hud_buf, sizeof(hud_buf), "Pipeline: %s (Depth: Z-Buffer 32b)", solid_mode ? "Solid Shaded" : "Wireframe");
         gfx_draw_string(hud_x + 12, hud_y + 56, hud_buf, 0xFFA0AEC0, 0);

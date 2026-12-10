@@ -1,4 +1,5 @@
 #include "GL/gl.h"
+#include <kyrovk.h>
 #include <kyroolib.h>
 #include <kyroos_gfx.h>
 #include <math.h>
@@ -104,7 +105,7 @@ int glInitKyroOS(void) {
     gl_ctx.color_buffer = gfx_get_buffer();
 
     if (!gl_ctx.color_buffer || !gl_ctx.width || !gl_ctx.height ||
-        gfx_get_pitch() != gl_ctx.width * sizeof(uint32_t)) return -1;
+        gfx_get_pitch()/4 < gl_ctx.width) return -1;
     size_t zbuf_size = (size_t)gl_ctx.width * gl_ctx.height * sizeof(uint32_t);
     uint32_t *depth = realloc(gl_ctx.depth_buffer, zbuf_size);
     if (!depth) return -1;
@@ -145,18 +146,9 @@ int glInitKyroOS(void) {
 }
 
 void glClear(GLbitfield mask) {
-    if (mask & GL_COLOR_BUFFER_BIT) {
-        size_t count = gl_ctx.width * gl_ctx.height;
-        for (size_t i = 0; i < count; i++) {
-            gl_ctx.color_buffer[i] = gl_ctx.clear_color;
-        }
-    }
-    if (mask & GL_DEPTH_BUFFER_BIT) {
-        size_t count = gl_ctx.width * gl_ctx.height;
-        for (size_t i = 0; i < count; i++) {
-            gl_ctx.depth_buffer[i] = gl_ctx.clear_depth;
-        }
-    }
+    if (mask & GL_COLOR_BUFFER_BIT) gfx_clear(gl_ctx.clear_color);
+    if ((mask & GL_DEPTH_BUFFER_BIT) && gl_ctx.depth_buffer)
+        kyrovk_fill(gl_ctx.depth_buffer,(size_t)gl_ctx.width*gl_ctx.height,gl_ctx.clear_depth);
 }
 
 void glClearColor(GLclampf r, GLclampf g, GLclampf b, GLclampf a) {

@@ -1,4 +1,4 @@
-#include "vulkan/vulkan.h"
+#include "kyrovk.h"
 #include <kyroos_gfx.h>
 #include <kyroolib.h>
 #include <string.h>
@@ -35,8 +35,8 @@ struct VkSwapchainKHR_T {
 
 static struct VkInstance_T g_instance;
 static struct VkPhysicalDevice_T g_phys_dev = {
-    .name = "KyroOS Software Rasterizer (Vulkan 1.1)",
-    .device_id = 0x1002 // AMD / Generic
+    .name = "KyroVK software rasterizer (CPU)",
+    .device_id = 0
 };
 static struct VkDevice_T g_device;
 static struct VkQueue_T g_queue;
@@ -52,17 +52,15 @@ static uint32_t g_db_height = 0;
 void vkClearDepthBuffer(void) {
     uint32_t w = gfx_get_width();
     uint32_t h = gfx_get_height();
-    if (w == 0) w = 1024;
-    if (h == 0) h = 768;
+    if (!w || !h || (size_t)w*h > SIZE_MAX/sizeof(uint32_t)) return;
     if (!g_depth_buffer || g_db_width != w || g_db_height != h) {
-        if (g_depth_buffer) free(g_depth_buffer);
-        g_depth_buffer = (uint32_t *)malloc(w * h * sizeof(uint32_t));
+        uint32_t *new_depth = realloc(g_depth_buffer,(size_t)w*h*sizeof(uint32_t));
+        if (!new_depth) return;
+        g_depth_buffer = new_depth;
         g_db_width = w;
         g_db_height = h;
     }
-    if (g_depth_buffer) {
-        memset(g_depth_buffer, 0xFF, w * h * sizeof(uint32_t)); // Max depth
-    }
+    kyrovk_fill(g_depth_buffer,(size_t)w*h,UINT32_MAX);
 }
 
 static inline float edge_cross(float x0, float y0, float x1, float y1, float px, float py) {
@@ -70,17 +68,28 @@ static inline float edge_cross(float x0, float y0, float x1, float y1, float px,
 }
 
 void vkRasterizeTriangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3D *v2) {
-    uint32_t w = gfx_get_width();
-    uint32_t h = gfx_get_height();
+    if (!g_depth_buffer || g_db_width != gfx_get_width() || g_db_height != gfx_get_height()) return;
+    kyrovk_triangle(v0,v1,v2,g_depth_buffer,false);
+}
+
+void kyrovk_triangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3D *v2,
+                     uint32_t *depth, bool normalized) {
+    uint32_t w = gfx_get_width(), h = gfx_get_height(), pitch = gfx_get_pitch()/4;
     uint32_t *fb = gfx_get_buffer();
-    if (!fb || !g_depth_buffer) return;
+    if (!fb || !v0 || !v1 || !v2 || !w || !h || pitch < w) return;
+    const VkVertex3D *verts[] = {v0,v1,v2};
+    for (int i=0; i<3; i++)
+        if (!__builtin_isfinite(verts[i]->z) || !(__builtin_fabsf(verts[i]->x)<1e8f) ||
+            !(__builtin_fabsf(verts[i]->y)<1e8f)) return;
 
     float x0 = v0->x, y0 = v0->y, z0 = v0->z;
     float x1 = v1->x, y1 = v1->y, z1 = v1->z;
     float x2 = v2->x, y2 = v2->y, z2 = v2->z;
 
     float area = edge_cross(x0, y0, x1, y1, x2, y2);
-    if (area <= 0.0f) return; // Backface culling
+    if (area <= 0.0f) return;
+    float scale = normalized ? 4294967040.0f : 65536.0f;
+    float far_z = normalized ? 1.0f : 65535.0f;
 
     float inv_area = 1.0f / area;
 
@@ -114,16 +123,21 @@ void vkRasterizeTriangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVer
         float w1 = w1_row;
         float w2 = w2_row;
         float z = (w0 * z0 + w1 * z1 + w2 * z2) * inv_area;
-        uint32_t row_offset = (uint32_t)y * w;
+        size_t row_offset = (size_t)y * w;
+        uint32_t *row = fb + (size_t)y * pitch;
+        bool entered = false;
         for (int x = min_x; x <= max_x; x++) {
-            if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f && z >= 0.0f) {
-                uint32_t iz = (uint32_t)(z * 65536.0f);
-                uint32_t idx = row_offset + (uint32_t)x;
-                if (iz < g_depth_buffer[idx]) {
-                    g_depth_buffer[idx] = iz;
-                    fb[idx] = color;
+            if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) {
+                entered = true;
+                if (z >= 0 && z <= far_z) {
+                    uint32_t iz = (uint32_t)(z * scale);
+                    size_t idx = row_offset + (unsigned)x;
+                    if (!depth || iz < depth[idx]) {
+                        if (depth) depth[idx] = iz;
+                        row[x] = color;
+                    }
                 }
-            }
+            } else if (entered) break; // A triangle covers one interval per scanline.
             w0 += w0_dx;
             w1 += w1_dx;
             w2 += w2_dx;
@@ -164,11 +178,9 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice, VkPhysicalDe
     (void)physicalDevice;
     if (!pProperties) return;
     memset(pProperties, 0, sizeof(VkPhysicalDeviceProperties));
-    pProperties->apiVersion = 0x00401000; // Vulkan 1.1
-    pProperties->driverVersion = 1;
-    pProperties->vendorID = 0x1002;
-    pProperties->deviceID = 0x9999;
-    pProperties->deviceType = 1; // Integrated / CPU
+    pProperties->apiVersion = 0; // Native subset, no Vulkan conformance claim.
+    pProperties->driverVersion = 2;
+    pProperties->deviceType = 4; // VK_PHYSICAL_DEVICE_TYPE_CPU
     strncpy(pProperties->deviceName, g_phys_dev.name, 255);
 }
 
@@ -179,9 +191,10 @@ void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physicalDevice, u
         *pCount = 1;
         return;
     }
-    pProperties[0].queueFlags = 0x07; // Graphics | Compute | Transfer
+    if (!*pCount) return;
+    pProperties[0].queueFlags = 1; // Graphics only
     pProperties[0].queueCount = 1;
-    pProperties[0].timestampValidBits = 64;
+    pProperties[0].timestampValidBits = 0;
     *pCount = 1;
 }
 
@@ -233,17 +246,25 @@ VkResult vkEndCommandBuffer(VkCommandBuffer commandBuffer) {
 
 VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo, const void* pAllocator, VkSwapchainKHR* pSwapchain) {
     (void)pAllocator;
-    if (gfx_init() != 0) return VK_ERROR_INITIALIZATION_FAILED;
-    g_swapchain.device = device;
-    g_swapchain.width = pCreateInfo ? pCreateInfo->imageExtent.width : gfx_get_width();
-    g_swapchain.height = pCreateInfo ? pCreateInfo->imageExtent.height : gfx_get_height();
-    *pSwapchain = &g_swapchain;
+    if (!pSwapchain || !pCreateInfo || device != &g_device || gfx_init() != 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    uint32_t w = gfx_get_width(), h = gfx_get_height();
+    if ((pCreateInfo->imageExtent.width && pCreateInfo->imageExtent.width != w) ||
+        (pCreateInfo->imageExtent.height && pCreateInfo->imageExtent.height != h))
+        return VK_ERROR_INITIALIZATION_FAILED;
     vkClearDepthBuffer();
+    if (!g_depth_buffer || g_db_width != w || g_db_height != h) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    g_swapchain.device = device;
+    g_swapchain.width = w;
+    g_swapchain.height = h;
+    *pSwapchain = &g_swapchain;
     return VK_SUCCESS;
 }
 
 void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const void* pAllocator) {
-    (void)device; (void)swapchain; (void)pAllocator;
+    (void)device; (void)pAllocator;
+    if (swapchain != &g_swapchain) return;
+    g_swapchain.device = NULL;
     if (g_depth_buffer) {
         free(g_depth_buffer);
         g_depth_buffer = NULL;
@@ -261,9 +282,29 @@ VkResult vkQueueWaitIdle(VkQueue queue) {
 }
 
 VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) {
-    (void)queue; (void)pPresentInfo;
-    gfx_flip();
-    return VK_SUCCESS;
+    if (queue != &g_queue || !pPresentInfo || pPresentInfo->swapchainCount != 1 ||
+        !pPresentInfo->pSwapchains || pPresentInfo->pSwapchains[0] != &g_swapchain ||
+        g_swapchain.device != &g_device || g_swapchain.width != gfx_get_width() ||
+        g_swapchain.height != gfx_get_height()) return VK_ERROR_INITIALIZATION_FAILED;
+    if (pPresentInfo->waitSemaphoreCount || (pPresentInfo->pImageIndices && *pPresentInfo->pImageIndices))
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    VkResult result = gfx_platform_present() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+    if (pPresentInfo->pResults) pPresentInfo->pResults[0] = result;
+    return result;
+}
+
+// The native 2D and GL APIs draw to the same single-image surface as KyroVK.
+void kyrovk_present(void) {
+    if (!gfx_get_buffer()) return;
+    g_device.phys_dev = &g_phys_dev;
+    g_queue.device = &g_device;
+    g_swapchain.device = &g_device;
+    g_swapchain.width = gfx_get_width();
+    g_swapchain.height = gfx_get_height();
+    VkSwapchainKHR chain = &g_swapchain;
+    VkPresentInfoKHR info = {.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                             .swapchainCount=1, .pSwapchains=&chain};
+    vkQueuePresentKHR(&g_queue,&info);
 }
 
 void vkCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin, uint32_t contents) {

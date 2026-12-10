@@ -47,9 +47,11 @@ static void draw(const gear *g, float x, float y, float angle, float r, float b,
 
 int main(int argc, char **argv) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        print("gears - KyroOS software OpenGL demo. Press Q or Esc to exit.\n");
+        print("gears - KyroOS software OpenGL demo. Press Q or Esc to exit. Use --bench for 24 frames.\n");
         return 0;
     }
+    bool benchmark = argc == 2 && !strcmp(argv[1],"--bench");
+    unsigned total = 0;
     if (glInitKyroOS()) {
         print("gears: framebuffer or depth buffer unavailable\n");
         return 1;
@@ -95,6 +97,13 @@ int main(int argc, char **argv) {
         snprintf(label, sizeof(label), "KyroOS GL   %u fps   %u ms    Q / Esc to quit", fps, (unsigned)(now-last)*10);
         gfx_draw_string(14, 12, label, 0xffeff5ff, 0);
         glSwapBuffers();
+        if (benchmark && ++total == 24) {
+            unsigned ticks = (unsigned)(get_ticks()-start);
+            printf("GEARS_BENCH %ux%u frames=%u ticks=%u fps_x100=%u\n",
+                   w,h,total,ticks,ticks ? total*10000/ticks : 0);
+            print_flush();
+            return 0;
+        }
         last = now;
         if (get_ticks() == now) sleep_ms(10);
     }
