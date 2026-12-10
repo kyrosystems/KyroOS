@@ -32,6 +32,12 @@ class RepositoryTest(unittest.TestCase):
         digest = hashlib.sha256((ROOT / 'etc/shellcheck.sh').read_bytes()).hexdigest()
         self.assertEqual(fields['sha256'], digest)
 
+    def test_default_registry_snapshot(self):
+        # The local offline demo is independent of the pinned upstream catalog.
+        manifests = [validate(p) for p in sorted(SAMPLE.parent.glob('*.kpm')) if p != SAMPLE]
+        pin = hashlib.sha256(catalog(manifests)).hexdigest()
+        self.assertIn(f'#define STABLE_SHA "{pin}"', (ROOT / 'userspace/kpm/main.c').read_text())
+
     def test_invalid_records(self):
         for bad in (b'', b'x'*513, self.raw + b'id=kyro-demo\n', self.raw + b'other=1\n',
                     self.raw + b'\x00', self.raw.replace(b'bin', b'bad'),

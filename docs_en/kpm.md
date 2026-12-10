@@ -1,5 +1,7 @@
 # KPM manifest repository
 
+Since build 1849 the default ISO and installed system include a verified [kpm-stable](https://github.com/kyrosystems/kpm-stable) snapshot. Run `kpm search` or `kpm show kyro-script-demo` offline immediately after login. With networking up, root can run `kpm install kyro-script-demo` before the first `kpm update`. The local `kyro-demo` also installs offline.
+
 The central catalog contains one `ID.kpm` per package. Store programs on release servers separately. [The sample](../packages/manifests/kyro-demo.kpm) points to a script already on the ISO so it also works offline. Run the following in a root session.
 
 ```sh

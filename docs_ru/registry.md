@@ -1,5 +1,7 @@
 # Публикация программ в kpm-stable
 
+Начиная со сборки 1849, в стандартный ISO и установленную систему входит проверенный снимок [kpm-stable](https://github.com/kyrosystems/kpm-stable). Сразу после входа выполни `kpm search` или `kpm show kyro-script-demo` без сети. Для `kpm install kyro-script-demo` нужна сеть и права root. Предварительный `kpm update` не требуется. Локальный `kyro-demo` доступен и без сети.
+
 ## Путь от исходника до установки
 
 [Основной репозиторий](https://github.com/kyrosystems/kpm-stable) хранит метаданные. Ветка `main` содержит `packages/имя/версия/manifest.json`, компилятор каталога и правила проверки. Ветка [index](https://github.com/kyrosystems/kpm-stable/tree/index) содержит только сгенерированный индекс и манифесты. Программы остаются у издателя.

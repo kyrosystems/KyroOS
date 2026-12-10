@@ -157,13 +157,15 @@ def run(args, disk=None, phase='live'):
             wait_log('DHCP: BOUND!')
             enter('kpm source')
             wait_log('stable https://raw.githubusercontent.com/',5)
-            enter('kpm update')
-            wait_log('kpm: indexed kyro-script-demo',65)
+            enter('kpm search script')
+            wait_log('kyro-script-demo 1.0.0 [bin]',5)
             enter('kpm install kyro-script-demo')
             wait_log('kpm: installed kyro-script-demo',65)
             enter('kyro-script-demo demo')
             wait_log('SCRIPT: loop ok',8)
-            print('PASS public stable catalog, download and execution')
+            enter('kpm update')
+            wait_log('kpm: indexed kyro-script-demo',65)
+            print('PASS preinstalled stable catalog, installation before update, execution and refresh')
             return
         if phase == 'install':
             enter('installer --yes')
@@ -180,6 +182,7 @@ def run(args, disk=None, phase='live'):
         wait_log('FLOW-CHECK-OK', 8)
         enter('kpm search demo')
         wait_log('kyro-demo 1.0.0 [bin]', 5)
+        wait_log('kyro-script-demo 1.0.0 [bin]', 5)
         enter('kpm install kyro-demo')
         if args.user == 'root':
             wait_log('kpm: installed kyro-demo 1.0.0 at /usr/local/bin/kyro-demo', 6)

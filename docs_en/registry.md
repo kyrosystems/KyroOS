@@ -1,5 +1,7 @@
 # Publishing software in kpm-stable
 
+Since build 1849 the default ISO and installed system include a verified [kpm-stable](https://github.com/kyrosystems/kpm-stable) snapshot. Run `kpm search` or `kpm show kyro-script-demo` offline immediately after login. With networking up, root can run `kpm install kyro-script-demo` before the first `kpm update`. The local `kyro-demo` also installs offline.
+
 ## From source to installation
 
 The [main repository](https://github.com/kyrosystems/kpm-stable) stores metadata. The main branch holds `packages/NAME/VERSION/manifest.json`, a compiler and validation rules. The [index branch](https://github.com/kyrosystems/kpm-stable/tree/index) holds generated metadata. Publishers host the actual files.

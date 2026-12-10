@@ -1,0 +1,5 @@
+id=kyro-script-demo
+version=1.0.0
+type=bin
+source=https://raw.githubusercontent.com/kyrosystems/KyroOS/a4c217e21e8cc473f170e5befb3f0c814c9f3b46/etc/shellcheck.sh
+sha256=d14e1b4f9dd5d314e75debbef0f1102290be209d0e5ee35dc9d09f57dabf429f
