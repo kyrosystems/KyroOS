@@ -1,20 +1,51 @@
-# Документация KyroOS (dev)
+# Руководство по KyroOS Carbon
 
-Здесь описана кодовая база ветки `dev`. Начинай с [актуального гайда сборки и запуска](build_and_run_dev.md). Старый [build.md](build.md) создан до перехода на нынешний Makefile и может содержать устаревшие команды и имена артефактов.
+[English](../docs_en/README.md) · [Проект](../README.md) · [Справочник ABI](../abi/syscalls.md) · [Матрица POSIX](../abi/posix_matrix.md)
 
-## По подсистемам
+Для первого запуска собери ISO через `make all`, открой его через `make run` и войди как `user`. Пароль live-образа пустой. Проверь `posixcheck`, затем `gears`. Для выхода из графики нажми Q или Esc. Для пакетов и модулей нужен `root`. После перезагрузки изменения в ОЗУ пропадут.
 
-- [Обзор](overview.md), [ядро](kernel.md), [загрузка](boot.md), [память](memory.md), [прерывания](interrupts.md).
-- [Userspace](userspace.md), [системные вызовы](syscalls.md), [написание приложений](writing_applications.md), [портирование](porting_applications.md).
-- [Файловая система](filesystem.md), [IPC](ipc.md), [драйверы](drivers.md), [сеть](networking.md).
-- [Графика](graphics.md), [графические приложения](graphics_applications.md).
-- [Отладка](debug.md), [паники](kernel_panics.md), [безопасность](security.md), [ограничения](limitations.md), [планы](future_plans.md).
+## Первые шаги
 
-## Что подтверждено кодом, а что нет
+- [KyroOS: Техническая спецификация](overview.md)
+- [Сборка live-образа](build.md)
+- [Сборка для разработки](build_and_run_dev.md)
+- [Воспроизведение проверок](testing.md)
+- [Установка на диск](installer.md)
 
-- Корневой `Makefile` собирает userspace, ядро `build/kernel/kyroos.elf` и ISO с Limine. `run` только запускает уже созданный ISO.
-- `kyrofs_init` создаёт RAM-корень и добавляет модули Limine; shell пытается запускать `/bin/<имя>` через ELF-загрузчик.
-- Присутствие исходника утилиты, обработчика syscall или пункта в документации **не означает**, что функция работает. Запуск ELF/ring 3 в текущей ветке нестабилен; полной POSIX-совместимости не заявляем.
-- Описание дисковой ФС, драйверов, сети, графики и защиты в старых разделах — ориентир для чтения кода, а не гарантия работоспособности. Перед использованием сверяй с соответствующим `src/kernel/`, `src/include/` и тестами.
+## Работа в системе
 
-Для воспроизведения triple fault записывай первое исключение QEMU (`-d int,cpu_reset -D qemu.log`) и serial-вывод. См. [гайд](build_and_run_dev.md).
+- [Оболочка и скрипты](shell.md)
+- [Каталог манифестов KPM](kpm.md)
+- [Файловая система live-образа](filesystem.md)
+- [IPv4 в QEMU](networking.md)
+- [Ограничения HTTPS](tls_https_status.md)
+- [Графика и gears](graphics.md)
+
+## Программы и драйверы
+
+- [Добавление команды](writing_applications.md)
+- [Портирование приложений на KyroOS](porting_applications.md)
+- [Пользовательские процессы](userspace.md)
+- [Системные вызовы](syscalls.md)
+- [Каналы и готовность дескрипторов](ipc.md)
+- [Драйверная модель](drivers.md)
+- [Сборка и подключение модуля](lkm.md)
+- [Графическое приложение](graphics_applications.md)
+- [Диагностика программного рендеринга](graphics_guide.md)
+
+## Устройство ядра
+
+- [Загрузка системы](boot.md)
+- [Ядро (Kernel)](kernel.md)
+- [Управление памятью](memory.md)
+- [Прерывания и исключения](interrupts.md)
+
+## Диагностика и планы
+
+- [Отладка и логирование](debug.md)
+- [Kernel Panic](kernel_panics.md)
+- [Границы безопасности](security.md)
+- [Текущие ограничения](limitations.md)
+- [Дальнейшая разработка](future_plans.md)
+- [Проверка загрузки и рабочего стола](desktop_boot_validation.md)
+- [VMware: triple fault до входа в ядро](vmware_triple_fault.md)

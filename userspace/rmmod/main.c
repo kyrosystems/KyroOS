@@ -18,16 +18,9 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    char cmd[128];
-    cmd[0] = '-';
-    strncpy(cmd + 1, argv[1], sizeof(cmd) - 2);
-    cmd[sizeof(cmd) - 1] = '\0';
-
-    int len = strlen(cmd);
-    int written = write(fd, cmd, len);
+    int rc = ioctl(fd, 2, argv[1]);
     close(fd);
-
-    if (written < len) {
+    if (rc < 0) {
         puts("rmmod: failed to unload module '");
         puts(argv[1]);
         puts("'\n");

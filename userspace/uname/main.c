@@ -32,17 +32,25 @@ int main(int argc, char **argv) {
         show_all = 1;
     }
 
+    kyro_os_version_t ver;
+    kyro_get_os_version(&ver);
+    char host[64] = "kyroos";
+    gethostname(host, sizeof(host));
+
     if (show_all || show_kernel) {
-        print("KyroOS");
+        print(ver.name);
     }
     if (show_all || show_nodename) {
-        print(" localhost");
+        print(" ");
+        print(host);
     }
     if (show_all || show_release) {
-        print(" 26.03.12");
+        print(" ");
+        print(ver.version);
     }
     if (show_all || show_version) {
-        print(" Titanium");
+        print(" ");
+        print(ver.codename);
     }
     if (show_all || show_machine) {
         print(" x86_64");

@@ -1,4 +1,5 @@
 #include "kyrofs.h"
+#include "errno.h"
 #include "heap.h"
 #include "kstring.h"
 #include "log.h"
@@ -12,6 +13,8 @@
 
 typedef struct kyrofs_ino_dirent {
     vfs_node_t node;
+    unsigned opens;
+    bool unlinked;
     struct vfs_node *parent;
     struct kyrofs_ino_dirent *next;
 } kyrofs_ino_dirent_t;
@@ -35,7 +38,9 @@ uint64_t kyrofs_get_total_bytes_used(void) {
     return g_kyrofs_total_bytes_used;
 }
 
+static void kyrofs_close(vfs_node_t *node);
 static void kyrofs_open(vfs_node_t *node, int flags) {
+    ((kyrofs_ino_dirent_t *)node)->opens++;
     if (node->flags & VFS_FILE) {
         if (flags & O_TRUNC) {
             kyrofs_file_content_t *fc = (kyrofs_file_content_t *)node->ptr;
@@ -82,6 +87,7 @@ static uint32_t kyrofs_write(vfs_node_t *node, uint64_t offset, uint32_t size, u
         fc->content = new_cont;
         fc->capacity = new_cap;
     }
+    if (offset > fc->size) memset(fc->content + fc->size, 0, offset - fc->size);
     memcpy(fc->content + offset, buffer, size);
     if (req > fc->size) {
         g_kyrofs_total_bytes_used += (req - fc->size);
@@ -155,7 +161,7 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
         new_de->node.read = kyrofs_read;
         new_de->node.write = kyrofs_write;
         new_de->node.open = kyrofs_open;
-        new_de->node.close = NULL;
+        new_de->node.close = kyrofs_close;
     } else {
         new_de->node.ptr = NULL;
         new_de->node.finddir = kyrofs_finddir;
@@ -185,28 +191,85 @@ static int kyrofs_create(vfs_node_t *node, char *name, uint16_t mode) {
     return kyrofs_create_node(node, name, VFS_FILE);
 }
 
-static int kyrofs_remove(vfs_node_t *node, char *name) {
-    kyrofs_ino_dirent_t *cur = (kyrofs_ino_dirent_t *)node->ptr;
-    kyrofs_ino_dirent_t *prev = NULL;
-    while (cur) {
-        if (strcmp(cur->node.name, name) == 0) {
-            if ((cur->node.flags & VFS_DIRECTORY) && cur->node.ptr != NULL) return -1;
-            if (prev) prev->next = cur->next; else node->ptr = cur->next;
-            if (cur->node.flags & VFS_FILE) {
-                kyrofs_file_content_t *content = (kyrofs_file_content_t *)cur->node.ptr;
-                if (content) {
-                    if (g_kyrofs_total_bytes_used >= content->size) g_kyrofs_total_bytes_used -= content->size;
-                    else g_kyrofs_total_bytes_used = 0;
-                    if (content->content) kfree(content->content);
-                    kfree(content);
-                }
-            }
-            kfree(cur);
-            return 0;
-        }
-        prev = cur; cur = cur->next;
+static void release_unlinked(kyrofs_ino_dirent_t *entry) {
+    if (entry->opens || !entry->unlinked) return;
+    if (entry->node.flags & VFS_FILE) {
+        kyrofs_file_content_t *fc = entry->node.ptr;
+        g_kyrofs_total_bytes_used -= fc->size;
+        if (fc->content) kfree(fc->content);
+        kfree(fc);
     }
-    return -1;
+    kfree(entry);
+}
+
+static void kyrofs_close(vfs_node_t *node) {
+    kyrofs_ino_dirent_t *entry = (void *)node;
+    if (entry->opens) entry->opens--;
+    release_unlinked(entry);
+}
+
+static int kyrofs_remove(vfs_node_t *node, char *name) {
+    kyrofs_ino_dirent_t **link = (void *)&node->ptr;
+    while (*link && strcmp((*link)->node.name,name)) link = &(*link)->next;
+    if (!*link) return -ENOENT;
+    kyrofs_ino_dirent_t *victim = *link;
+    if (victim->node.flags & VFS_DIRECTORY) return -EISDIR;
+    *link = victim->next;
+    victim->unlinked = true;
+    release_unlinked(victim);
+    return 0;
+}
+
+int kyrofs_truncate(vfs_node_t *node, uint64_t len) {
+    if (!node) return -ENOENT;
+    if (node->flags & VFS_DIRECTORY) return -EISDIR;
+    if (node->write != kyrofs_write) return -EOPNOTSUPP;
+    if (len > UINT32_MAX) return -EFBIG;
+    kyrofs_file_content_t *fc = node->ptr;
+    if (len > fc->size) {
+        uint8_t zero = 0;
+        return kyrofs_write(node,len-1,1,&zero) == 1 ? 0 : -ENOSPC;
+    }
+    g_kyrofs_total_bytes_used -= fc->size - len;
+    fc->size = node->length = len;
+    return 0;
+}
+
+static int may_move(vfs_node_t *parent, vfs_node_t *file) {
+    int rc = vfs_check_parent_write(parent);
+    if (rc) return rc;
+    if (parent->remove != kyrofs_remove) return -EXDEV;
+    thread_t *t = get_current_thread();
+    if (file && (parent->mode & 01000) && t->euid && t->euid != parent->uid &&
+        t->euid != file->uid) return -EPERM;
+    return 0;
+}
+
+// Both paths have already been resolved against the caller's working directory.
+int kyrofs_rename(char *from, char *to) {
+    char *a = strrchr(from,'/'), *b = strrchr(to,'/');
+    if (!a || !b || !a[1] || !b[1]) return -EINVAL;
+    *a++ = 0; *b++ = 0;
+    vfs_node_t *src = vfs_resolve_path(vfs_root,*from ? from : "/");
+    vfs_node_t *dst = vfs_resolve_path(vfs_root,*to ? to : "/");
+    vfs_node_t *old = vfs_finddir(src,a), *victim = vfs_finddir(dst,b);
+    if (!old || !dst) return -ENOENT;
+    if (old->write != kyrofs_write || (victim && victim->write != kyrofs_write))
+        return -EOPNOTSUPP;
+    int rc = may_move(src,old);
+    if (!rc) rc = may_move(dst,victim);
+    if (rc || old == victim) return rc;
+    if (victim && (rc = kyrofs_remove(dst,b))) return rc;
+    kyrofs_ino_dirent_t **link = (void *)&src->ptr;
+    while (*link && &(*link)->node != old) link = &(*link)->next;
+    if (!*link) return -ENOENT;
+    kyrofs_ino_dirent_t *entry = *link;
+    *link = entry->next;
+    strcpy(entry->node.name,b);
+    entry->parent = dst;
+    entry->next = dst->ptr;
+    dst->ptr = entry;
+    return 0;
 }
 
 static int kyrofs_rmdir(vfs_node_t *node, char *name, uint16_t mode) {
@@ -294,7 +357,9 @@ int kyrofs_add_file(const char *full_path, void *data, uint32_t size) {
     kyrofs_create_node(parent_node, filename, VFS_FILE);
     vfs_node_t *file_node = vfs_finddir(parent_node, filename);
     if (!file_node) return -1;
-    kyrofs_write(file_node, 0, size, (uint8_t *)data);
+    if (kyrofs_write(file_node, 0, size, (uint8_t *)data) != size) return -1;
+    if (!strncmp(full_path, "/bin/", 5) || !strncmp(full_path, "/usr/bin/", 9) ||
+        !strncmp(full_path, "/usr/local/bin/", 15)) file_node->mode = 0755;
     file_node->length = size;
     return 0;
 }
@@ -318,7 +383,11 @@ void kyrofs_init(struct limine_module_response *mod_resp) {
 
     vfs_root = &root_node->node;
 
-    kyrofs_create_dir_recursive(vfs_root, "/bin");
+    const char *dirs[] = {"/bin", "/sbin", "/usr/bin", "/usr/sbin",
+        "/usr/local/bin", "/usr/local/sbin", "/lib/modules", "/var/lib/kpm",
+        "/etc/kpm", "/var/cache/kpm"};
+    for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); i++)
+        kyrofs_create_dir_recursive(vfs_root, dirs[i]);
     kyrofs_create_dir_recursive(vfs_root, "/dev");
     kyrofs_create_dir_recursive(vfs_root, "/tmp");
     kyrofs_create_dir_recursive(vfs_root, "/home");

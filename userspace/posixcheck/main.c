@@ -10,7 +10,66 @@ static void check(bool ok, const char *name) {
     if (!ok) failures++;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        char *val = getenv("EXEC_TEST");
+        return atoi(argv[1]) == (int)getpid() && val && !strcmp(val,"ok") ? 23 : 24;
+    }
+    struct timespec ts, duration = {0, 10000000};
+    check(getppid() > 0, "parent id");
+    check(clock_getres(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_nsec == 10000000, "PIT resolution");
+    check(clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 1700000000, "UTC wall clock");
+    uint64_t before = get_ticks();
+    check(nanosleep(&duration, NULL) == 0 && get_ticks() > before, "nanosleep");
+    check(clock_gettime(-1, &ts) == -1 && errno == EINVAL, "invalid clock");
+    check(sched_yield() == 0, "sched_yield");
+    check(access("/bin/sh", X_OK) == 0 && access("/usr/local/bin", F_OK) == 0, "executable paths");
+    check(access("/tmp/no-such-file", F_OK) < 0 && errno == ENOENT, "access ENOENT");
+    uint8_t digest[32];
+    const uint8_t expected[] = {0xff,0xe0,0x54,0xfe,0x7a,0xe0,0xcb,0x6d,0xc6,0x5c,0x3a,0xf9,0xb6,0x1d,0x52,0x9,0xf4,0x39,0x85,0x1d,0xb4,0x3d,0xb,0xa5,0x99,0x73,0x37,0xdf,0x15,0x46,0x68,0xeb};
+    uint8_t data[64];
+    memset(data, 'a', 64);
+    check(!sha256(data, 64, digest) && !memcmp(digest, expected, 32), "SHA-256 block boundary");
+    struct pollfd invalid[2] = {{-1,POLLIN,0}, {444,POLLIN,0}};
+    check(poll(invalid,2,0) == 1 && !invalid[0].revents && invalid[1].revents == POLLNVAL, "poll invalid fd");
+    check(poll(NULL,0,10) == 0, "poll timeout");
+    int rx = socket(AF_INET, SOCK_DGRAM, 0), tx = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in local = {.sin_family=AF_INET, .sin_addr=0x7f000001, .sin_port=htons(43434)};
+    struct sockaddr_in peer = {0};
+    socklen_t slen = sizeof(peer);
+    int kind = 0;
+    socklen_t klen = sizeof(kind);
+    check(rx >= 0 && tx >= 0 && !bind(rx,&local,sizeof(local)), "UDP bind");
+    check(!getsockopt(rx,SOL_SOCKET,SO_TYPE,&kind,&klen) && kind == SOCK_DGRAM, "socket type");
+    check(!connect(tx,&local,sizeof(local)) && !getpeername(tx,&peer,&slen) &&
+          peer.sin_port == local.sin_port, "UDP connect and getpeername");
+    check(send(tx,"first",5,0) == 5 && send(tx,"two",3,0) == 3, "UDP send to loopback");
+    struct pollfd udp = {rx,POLLIN,0};
+    char packet[8] = {0};
+    check(poll(&udp,1,100) == 1 && (udp.revents & POLLIN) &&
+          recvfrom(rx,packet,2,0,&peer,&slen) == 2 && !memcmp(packet,"fi",2) &&
+          peer.sin_port && peer.sin_addr == 0x7f000001, "UDP truncate and source");
+    check(poll(&udp,1,100) == 1 && recv(rx,packet,sizeof(packet),0) == 3 &&
+          !memcmp(packet,"two",3) && !poll(&udp,1,0), "UDP message boundaries");
+    close(tx);
+    close(rx);
+    int listener = socket(AF_INET,SOCK_STREAM,0), client = socket(AF_INET,SOCK_STREAM,0);
+    check(listener >= 0 && !bind(listener,&local,sizeof(local)) && !listen(listener,1), "TCP listen");
+    struct pollfd incoming = {listener,POLLIN,0};
+    int accepted = -1;
+    if (client >= 0 && !connect(client,&local,sizeof(local)) && poll(&incoming,1,100) > 0) {
+        size_t length = sizeof(peer);
+        accepted = accept(listener,&peer,&length);
+    }
+    check(accepted >= 0 && peer.sin_addr == local.sin_addr && peer.sin_port, "TCP accept peer");
+    if (accepted >= 0) {
+        struct pollfd ready = {accepted,POLLIN,0};
+        check(send(client,"hello",5,0) == 5 && poll(&ready,1,100) == 1 &&
+              recv(accepted,packet,sizeof(packet),0) == 5 && !memcmp(packet,"hello",5), "TCP loopback");
+        check(!shutdown(client,2) && !close(client), "TCP shutdown then close");
+        close(accepted);
+    } else if (client >= 0) close(client);
+    close(listener);
     char byte = 0;
     check(read(-1, &byte, 1) == -1 && errno == EBADF, "invalid descriptor errno");
     check(execve((const char *)0x0000800000000000ULL, NULL, NULL) == -1 && errno == EFAULT,
@@ -43,12 +102,25 @@ int main(void) {
           "unsupported sharing fails explicitly");
     check(mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED,
           "zero length mmap rejected");
+    char longname[96] = "/tmp/";
+    memset(longname+5,'a',70);
+    longname[75] = 0;
+    int longfd = open(longname,O_CREAT|O_RDWR);
+    if (longfd >= 0) close(longfd);
+    longname[74] = 'b';
+    check(longfd >= 0 && access(longname,F_OK) < 0, "distinct path components beyond 63 bytes");
+    longname[74] = 'a';
+    if (longfd >= 0) unlink(longname);
     char test_path[80];
     sprintf(test_path, "/tmp/posixcheck-%u.txt", getuid());
     int fd = open(test_path, O_CREAT | O_TRUNC | O_RDWR);
     check(fd >= 0, "create test file");
     if (fd >= 0) {
         check(write(fd, "abcd", 4) == 4, "write file");
+        check(open(test_path,O_CREAT|O_EXCL|O_WRONLY) == -1 && errno == EEXIST, "exclusive create");
+        check(pwrite(fd,"z",1,7) == 1 && lseek(fd,0,1) == 4, "pwrite preserves offset");
+        check(pread(fd,&byte,1,6) == 1 && !byte && lseek(fd,0,1) == 4, "pread zero-filled gap");
+        check(pread(fd,&byte,1,-1) == -1 && errno == EINVAL, "negative offset");
         lseek(fd, 0, 0);
         int copy = dup(fd);
         char c = 0;
@@ -57,8 +129,22 @@ int main(void) {
         check(read(copy, &c, 1) == 1 && c == 'b', "dup shares file offset");
         close(fd);
         check(read(copy, &c, 1) == 1 && c == 'c', "dup survives original close");
+        int other = fcntl(copy,F_DUPFD_CLOEXEC,8);
+        check(other >= 8 && fcntl(other,F_GETFD) == FD_CLOEXEC &&
+              !fcntl(other,F_SETFD,0) && !fcntl(other,F_GETFD), "fcntl duplicate and flags");
+        if (other >= 0) close(other);
+        check(!ftruncate(copy,0) && lseek(copy,0,0) == 0, "ftruncate");
+        char left[] = "ab", right[] = "cd";
+        struct iovec vec[] = {{left,2},{right,2}};
+        check(writev(copy,vec,2) == 4 && !lseek(copy,0,0), "writev");
+        memset(left,0,2); memset(right,0,2);
+        check(readv(copy,vec,2) == 4 && !strcmp(left,"ab") && !strcmp(right,"cd"), "readv");
+        char moved[80];
+        sprintf(moved, "/tmp/moved-%u.txt", getuid());
+        check(!rename(test_path,moved) && access(test_path,F_OK) < 0 && !truncate(moved,2), "rename and truncate");
+        check(!unlink(moved) && pread(copy,packet,4,0) == 2 && !memcmp(packet,"ab",2),
+              "open descriptor survives unlink");
         close(copy);
-        unlink(test_path);
     }
     int ends[2];
     if (pipe(ends) == 0) {
@@ -66,14 +152,28 @@ int main(void) {
         close(ends[1]);
         char c = 0;
         check(write(writer, "p", 1) == 1, "duplicated pipe stays open");
+        struct pollfd pf = {ends[0], POLLIN, 0};
+        check(poll(&pf,1,0) == 1 && pf.revents == POLLIN, "pipe ready");
         close(writer);
+        check(poll(&pf,1,0) == 1 && (pf.revents & POLLHUP), "pipe hangup");
         check(read(ends[0], &c, 1) == 1 && c == 'p', "pipe buffered data");
         check(read(ends[0], &c, 1) == 0, "pipe EOF after last writer");
         close(ends[0]);
     } else check(false, "create pipe");
     int status = 0;
+    int parent = getpid();
+    int clone = fork();
+    if (!clone) {
+        if (getppid() != parent) exit(24);
+        char me[24];
+        snprintf(me,sizeof(me),"%u",getpid());
+        char *av[] = {"/bin/posixcheck",me,NULL}, *env[] = {"EXEC_TEST=ok",NULL};
+        execve(av[0],av,env);
+        exit(25);
+    }
+    check(clone > 0 && waitpid(clone,&status,0) == clone && WEXITSTATUS(status) == 23, "fork, execve preserves pid, env and wait");
     char *args[] = {"/bin/false", NULL};
-    int child = execve(args[0], args, NULL);
+    int child = kyro_spawn(args[0], args, NULL);
     check(child >= 0, "spawn child");
     if (child >= 0) {
         check(waitpid(-1, &status, 0) == child, "wait for any child");

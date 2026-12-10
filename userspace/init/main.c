@@ -60,11 +60,13 @@ static void read_input(char *buf, int max, bool hide) {
 static void print_banner(void) {
     char hname[64] = "kyroos";
     gethostname(hname, sizeof(hname));
+    kyro_os_version_t ver;
+    kyro_get_os_version(&ver);
     print("\n\033[1;36m============================================================\033[0m\n");
     print("\033[1;32m  ");
-    print(KYROOS_VERSION_STRING);
+    print(ver.pretty_name);
     print(" (build ");
-    print(KYROOS_VERSION_BUILD);
+    print(ver.build);
     print(" x86_64) - ");
     print(hname);
     print("\033[0m\n");
@@ -233,7 +235,7 @@ int main(int argc, char *argv[]) {
         sprintf(uid_arg, "%u", login_uid);
         sprintf(gid_arg, "%u", login_gid);
         char *session_argv[] = {"/bin/session", uid_arg, gid_arg, user_home, user_shell, NULL};
-        int pid = execve(session_argv[0], session_argv, NULL);
+        int pid = kyro_spawn(session_argv[0], session_argv, NULL);
 
         if (pid < 0) {
             print("\033[1;31minit: cannot execute shell!\033[0m\n");

@@ -2,7 +2,7 @@
 
 CC ?= gcc
 K_CFLAGS = -Wall -Wextra -std=c11 -ffreestanding -O2 -I../../src/include \
-           -mno-red-zone -m64 -c -fno-stack-protector -nostdlib -fPIC
+           -mno-red-zone -m64 -c -fno-stack-protector -nostdlib -fPIC -mgeneral-regs-only
 
 SRC = hello.c
 OBJ = hello.o

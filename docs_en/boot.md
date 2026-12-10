@@ -1,5 +1,7 @@
 # 3. System Boot
 
+For the live ISO follow the generated `build/isodir/boot/limine/limine.conf`. Each `module_path` supplies one file to [KyroFS](../src/kernel/kyrofs.c), including the catalog, scripts and native drivers. Verify `SELFTEST_SUMMARY`, then `kyroos login:` in serial output. The [console check](testing.md) covers both BIOS and OVMF.
+
 ## 3.1. Boot Chain
 
 KyroOS uses the modern [Limine](https://github.com/limine-bootloader/limine) bootloader, which supports both legacy BIOS systems and modern UEFI systems. The boot process consists of several sequential stages, transferring control from the computer's firmware to the operating system kernel.

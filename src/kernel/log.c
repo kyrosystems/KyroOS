@@ -410,6 +410,7 @@ void log_init(void) {
 }
 
 void klog(log_level_t level, const char *fmt, ...) {
+  if (level < current_log_level && !epstein) return;
   char buf[256];
   va_list args;
   va_start(args, fmt);

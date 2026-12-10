@@ -2,9 +2,9 @@ CC = gcc
 AS = nasm
 LD = ld
 
-CFLAGS = -O2 -mno-red-zone -Wall -Wextra -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+CFLAGS = -ffunction-sections -fdata-sections -O2 -mno-red-zone -Wall -Wextra -std=c11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
          -Ilib/libc -Ilib/kyroos_gfx -Ilib/tui -Ilib/libgl -Ilib/libgl/include -Ilib/libvulkan -Ilib/libtls -Ilib -I../src/include -I../limine
-LDFLAGS = -T linker.ld -nostdlib
+LDFLAGS = --gc-sections -T linker.ld -nostdlib
 
 # Find all app directories
 APPS = $(patsubst %/main.c,%,$(wildcard */main.c))
@@ -23,10 +23,11 @@ LIB_OBJS  = $(LIBC_OBJS) $(GFX_OBJS) $(TUI_OBJS) $(GL_OBJS) $(VK_OBJS) $(TLS_OBJ
 .PHONY: all clean $(APPS) libs
 
 all: libs $(APPS)
+	@cp $(BIN_DIR)/sh $(BIN_DIR)/bash
 
 libs: $(LIB_OBJS)
 
-%.o: %.c $(wildcard lib/libc/*.h lib/kyroos_gfx/*.h ../src/include/*.h)
+%.o: %.c Makefile $(wildcard lib/libc/*.h lib/kyroos_gfx/*.h ../src/include/*.h)
 	@echo "Compiling $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 

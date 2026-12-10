@@ -1,6 +1,6 @@
 # POSIX Commands in KyroOS
 
-KyroOS includes a comprehensive set of POSIX-like commands for system management and file operations.
+This historical command reference includes illustrative output. For the current live image see [shell syntax](shell.md), [package management](kpm.md), [the ABI matrix](../abi/posix_matrix.md) and [tested commands](testing.md). Individual options may differ.
 
 ## File Operations
 
@@ -253,7 +253,7 @@ Display system information.
 **Example:**
 ```
 > uname -a
-KyroOS localhost 26.03.12 Titanium x86_64 x86_64
+KyroOS localhost 26.11.14 Carbon x86_64 x86_64
 ```
 
 ### hostname - System Hostname
@@ -802,46 +802,6 @@ Create a file link.
 > ln -s /bin/shell /bin/sh
 ```
 
-## Driver Management
+## Driver management
 
-### lsmod - List Modules
-
-```
-lsmod
-```
-
-List loaded kernel modules.
-
-**Example:**
-```
-> lsmod
-Loaded modules:
-----------------
-  hello_module       @ 0xFFFF80001000  [1 refs]
-```
-
-### insmod - Insert Module
-
-```
-insmod <module.kmod>
-```
-
-Load a kernel module.
-
-**Example:**
-```
-> insmod /bin/network.kmod
-```
-
-### rmmod - Remove Module
-
-```
-rmmod <module_name>
-```
-
-Unload a kernel module.
-
-**Example:**
-```
-> rmmod hello_module
-```
+Use `insmod pci_info`, `lsmod` and `rmmod pci_info` as root. The [module guide](lkm.md) describes the native `.ko` format.

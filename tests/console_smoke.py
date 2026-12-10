@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Boot/login/console smoke test using QMP (Windows and Linux)."""
+import argparse
+import hashlib
+import http.server
+import threading
+import json
+import re
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--qemu', default=shutil.which('qemu-system-x86_64') or r'C:\Program Files\qemu\qemu-system-x86_64.exe')
+    ap.add_argument('--iso', type=Path)
+    ap.add_argument('--vga', default='std')
+    ap.add_argument('--user', choices=['root', 'user'], default='root')
+    ap.add_argument('--memory', default='256M')
+    ap.add_argument('--trace', action='store_true')
+    ap.add_argument('--uefi-code', type=Path)
+    ap.add_argument('--uefi-vars', type=Path)
+    ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
+    args = ap.parse_args()
+    iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
+    out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    out.mkdir(parents=True, exist_ok=True)
+    log = out / 'serial.log'
+    log.write_text('')
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    cmd = [args.qemu, '-cdrom', str(iso), '-m', args.memory, '-vga', args.vga,
+           '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-no-shutdown',
+           '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off',
+           '-device', 'e1000,netdev=n0', '-netdev', 'user,id=n0']
+    if args.uefi_code:
+        if not args.uefi_vars:
+            ap.error('--uefi-code requires --uefi-vars')
+        variables = out / 'uefi-vars.fd'
+        shutil.copyfile(args.uefi_vars, variables)
+        cmd += ['-drive', f'if=pflash,unit=0,format=raw,readonly=on,file={args.uefi_code}',
+                '-drive', f'if=pflash,unit=1,format=raw,file={variables}']
+    if args.trace:
+        cmd += ['-d', 'int,cpu_reset', '-D', str(out / 'cpu.log')]
+    server = None
+    proc = subprocess.Popen(cmd, cwd=ROOT)
+    sock = None
+    try:
+        for _ in range(100):
+            try:
+                sock = socket.create_connection(('127.0.0.1', port), timeout=2)
+                break
+            except OSError:
+                time.sleep(.1)
+        if sock is None:
+            raise RuntimeError('QMP unavailable')
+        stream = sock.makefile('rwb')
+        stream.readline()
+
+        def qmp(command, arguments=None):
+            stream.write((json.dumps({'execute': command, 'arguments': arguments or {}}) + '\n').encode())
+            stream.flush()
+            while True:
+                reply = json.loads(stream.readline())
+                if 'error' in reply:
+                    raise RuntimeError(reply)
+                if 'return' in reply:
+                    return reply['return']
+
+        def hmp(command):
+            return qmp('human-monitor-command', {'command-line': command})
+
+        def wait_log(text, timeout=45, count=1):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if log.exists() and log.read_text(errors='replace').count(text) >= count:
+                    return
+                if proc.poll() is not None:
+                    break
+                time.sleep(.2)
+            raise RuntimeError(f'Missing serial marker: {text}; see {log}')
+
+        def type_keys(keys):
+            for key in keys:
+                hmp('sendkey ' + key)
+                time.sleep(.09)
+
+        qmp('qmp_capabilities')
+        wait_log('SELFTEST_SUMMARY:')
+        summary = re.search(r'SELFTEST_SUMMARY: (\d+)/(\d+)', log.read_text(errors='replace'))
+        assert summary and int(summary[1]) > 0 and summary[1] == summary[2], 'Boot selftests failed'
+        wait_log('kyroos login:')
+        type_keys(list(args.user) + ['ret'])
+        wait_log('KyroOS Tmux')
+        def enter(command):
+            keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
+            type_keys([keys.get(c, c) for c in command] + ['ret'])
+        enter('posixcheck')
+        wait_log('POSIXCHECK: PASS', 15)
+        enter('bash /etc/shellcheck.sh demo')
+        wait_log('SCRIPT: Kyro OS / demo / 1', 5)
+        wait_log('SCRIPT: literal $1', 5)
+        wait_log('SCRIPT: loop ok', 5)
+        enter('kpm search demo')
+        wait_log('kyro-demo 1.0.0 [bin]', 5)
+        enter('kpm install kyro-demo')
+        if args.user == 'root':
+            wait_log('kpm: installed kyro-demo 1.0.0 at /usr/local/bin/kyro-demo', 6)
+            enter('kyro-demo local')
+            wait_log('SCRIPT: Kyro OS / local / 1', 6)
+            enter('kpm verify kyro-demo')
+            wait_log('kpm: verified kyro-demo', 6)
+            enter('kpm upgrade kyro-demo')
+            wait_log('kpm: already current', 6)
+            enter('kpm remove kyro-demo')
+            wait_log('kpm: removed kyro-demo', 6)
+        else:
+            wait_log('kpm: root required', 6)
+        if args.network and args.user == 'root':
+            wait_log('DHCP: BOUND!')
+            payload = b'#!/bin/sh\necho KPM-HTTP-OK\n'
+            blobs = {'/demo':payload}
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path not in blobs:
+                        self.send_error(404)
+                        return
+                    body = blobs[self.path]
+                    self.send_response(200)
+                    self.send_header('Content-Length',str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            server = http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            url = f'http://10.0.2.2:{server.server_port}'
+            manifest = (f'id=netdemo\nversion=1.0\ntype=bin\nsource={url}/demo\n'
+                        f'sha256={hashlib.sha256(payload).hexdigest()}\n').encode()
+            from sys import path
+            path.insert(0,str(ROOT / 'tools'))
+            from kpm_repo import catalog
+            second = manifest.replace(b'id=netdemo',b'id=netsecond')
+            invalid = catalog([manifest,manifest])
+            blobs['/bad'] = invalid
+            enter(f'kpm update {url}/bad {hashlib.sha256(invalid).hexdigest()}')
+            wait_log('kpm: invalid catalog or manifest', 25)
+            enter('kpm show netdemo')
+            wait_log('kpm: no valid manifest for netdemo', 6)
+            manifest = catalog([manifest,second])
+            blobs['/m'] = manifest
+            enter(f'kpm update {url}/m {hashlib.sha256(manifest).hexdigest()}')
+            wait_log('kpm: indexed netdemo', 25)
+            wait_log('kpm: indexed netsecond', 5)
+            blobs['/demo'] = b'bad payload'
+            enter('kpm install netdemo')
+            wait_log('SHA-256 mismatch', 20)
+            blobs['/demo'] = payload
+            enter('kpm install netdemo')
+            wait_log('kpm: installed netdemo', 20)
+            enter('netdemo')
+            wait_log('KPM-HTTP-OK', 5)
+        enter('gears')
+        wait_log('gears: software GL ready', 8)
+        frames = []
+        for i in range(2):
+            time.sleep(1.7)
+            shot = out / f'gears{i}.ppm'
+            qmp('screendump', {'filename': str(shot)})
+            magic, dims, maxval, pixels = shot.read_bytes().split(b'\n', 3)
+            width,height = map(int,dims.split())
+            assert magic == b'P6' and maxval == b'255' and len(pixels) == width*height*3
+            pixels = pixels[width*3*48:]  # Exclude the timing overlay.
+            assert len(set(pixels)) > 20
+            frames.append(pixels)
+        assert sum(a != b for a,b in zip(*frames)) > 5000, 'gears animation stalled'
+        type_keys(['q'])
+        wait_log('gears: stopped', 5)
+        if args.user == 'root':
+            enter('insmod hello')
+            wait_log('Hello from the example', 5)
+            enter('rmmod hello')
+            wait_log('Goodbye from the example', 5)
+            enter('insmod pci_info')
+            wait_log('pci_info: ', 5)
+            enter('rmmod pci_info')
+            wait_log('pci_info: detached', 5)
+        text = log.read_text(errors='replace')
+        assert not any(x in text for x in ('EMERGENCY EXCEPTION','PANIC:', '[Userspace crash]', 'POSIXCHECK: FAIL'))
+        print(f'PASS {args.user}: boot, POSIX, UDP, shell and GL. Artifacts in {out}')
+    finally:
+        if server:
+            server.shutdown()
+            server.server_close()
+        if sock:
+            sock.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+if __name__ == '__main__':
+    main()

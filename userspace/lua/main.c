@@ -198,7 +198,7 @@ static void exec_line(const char *line) {
         }
         cmd[ci] = '\0';
         char *argv[] = {cmd, NULL};
-        execve(cmd, argv, NULL);
+        kyro_spawn(cmd, argv, NULL);
         return;
     }
 

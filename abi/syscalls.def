@@ -83,20 +83,37 @@
 57|net_ifconf|int|struct ifinfo* buf, size_t max_entries|-|yes|Per-interface info + counters (KyroOS-specific, used by ifconfig/sysmon)
 58|sock_shutdown|int|int fd, int how|-|yes|Shut down socket send/receive
 59|getsockname|int|int fd, struct sockaddr_in* addr, socklen_t* addrlen|-|yes|Local socket address
-# ---- RESERVED / PLANNED (impl=no; numbers reserved, DO NOT REALLOCATE) ----
-60|fork|uint32_t|void|-|no|Address-space+fd-table copy (needs COW or eager copy)
+# ---- Extended ABI (stable assignments, DO NOT REALLOCATE) ----
+60|fork|uint32_t|void|-|partial|Copy-on-write address space, shared open file descriptions
 61|waitpid|int32_t|int32_t pid, int* status, int options|-|partial|Parent-only child wait; pid -1/0/positive, WNOHANG, encoded normal exit status; no process groups
-62|execve|int|const char* path, char** argv, char** envp|-|partial|Spawn new process with inherited descriptors; NOT POSIX image replacement; envp unsupported
+62|execve|int|const char* path, char** argv, char** envp|-|partial|Legacy spawn ABI returning child PID, exposed as kyro_spawn
 63|pipe|int|int fds[2]|-|yes|Create unidirectional data channel (pipe pair)
 64|mmap|void*|void* addr, size_t len, int prot, int flags, int fd, int64_t off|-|partial|Private anonymous mappings; file-backed/shared unsupported
 65|munmap|int|void* addr, size_t len|-|partial|Unmap private anonymous mmap arena; cannot unmap kernel, ELF, heap or framebuffer
 66|mprotect|int|void* addr, size_t len, int prot|-|partial|Page protection for anonymous mmap arena; x86 write implies read
 67|gethostname|int|char* name, size_t len|-|yes|Query system hostname
 68|sethostname|int|const char* name, size_t len|root|yes|Set system hostname
-69|sigaction|int|int sig, const struct sigaction* act, struct sigaction* old|-|no|Full signal model (currently only terminate-on-kill)
-70|sigprocmask|int|int how, const sigset_t* set, sigset_t* old|-|no|Signal mask
+69|sigaction|int|int sig, const struct sigaction* act, struct sigaction* old|-|partial|Handler storage only, limited delivery
+70|sigprocmask|int|int how, const sigset_t* set, sigset_t* old|-|partial|Signal mask storage
 71|get_gpu_info|int|struct gpu_info* out|-|yes|Query GPU hardware model and VRAM aperture
 72|display_ctl|int|uint64_t op, void* data, uint64_t arg|-|partial|Software window surfaces and compositor-routed input; same-user session only
 73|sleep|int|uint32_t ms|-|yes|Sleep current thread for milliseconds
 74|pci_list|int|struct pci_dev_info* buf, size_t max_entries|-|yes|Enumerate PCI devices
-
+75|getppid|int|void|-|yes|Parent thread identifier
+76|access|int|const char* path, int mode|-|partial|Real uid and primary gid
+77|clock_gettime|int|int id, struct timespec* out|-|partial|Monotonic PIT or UTC RTC
+78|clock_getres|int|int id, struct timespec* out|-|yes|Resolution of supported clocks
+79|nanosleep|int|const struct timespec* req, struct timespec* rem|-|partial|Rounded up to 10 ms ticks, no signal interruption
+80|poll|int|struct pollfd* fds, nfds_t n, int timeout|-|partial|Files, pipes and IPv4 sockets, tick granularity
+81|getpeername|int|int fd, struct sockaddr_in* addr, socklen_t* len|-|yes|Connected IPv4 peer
+82|getsockopt|int|int fd, int level, int opt, void* value, socklen_t* len|-|partial|SOL_SOCKET type and timeouts
+83|pread|long|int fd, void* buf, size_t count, long offset|-|partial|Regular files, 32-bit filesystem limits
+84|pwrite|long|int fd, const void* buf, size_t count, long offset|-|partial|Regular files, 32-bit filesystem limits
+85|sched_yield|int|void|-|yes|Yield to scheduler
+86|exec_image|int|const char* path, char** argv, char** envp|-|partial|libc execve replaces current image, preserves PID and descriptors, bounded vectors
+87|fcntl|int|int fd, int cmd, int arg|-|partial|F_GETFL, F_GETFD, F_SETFD, F_DUPFD, F_DUPFD_CLOEXEC
+88|rename|int|const char* from, const char* to|-|partial|Regular files on RAM KyroFS
+89|truncate|int|const char* path, long length|-|partial|RAM KyroFS regular files
+90|ftruncate|int|int fd, long length|-|partial|RAM KyroFS regular files
+91|readv|long|int fd, const struct iovec* iov, int count|-|partial|File descriptors, 16 vectors and 1 MiB maximum
+92|writev|long|int fd, const struct iovec* iov, int count|-|partial|File descriptors, 16 vectors and 1 MiB maximum

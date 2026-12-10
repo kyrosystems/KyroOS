@@ -682,7 +682,7 @@ int main(int argc, char *argv[]) {
     print_flush();
 
     // Scan for available target drive
-    const char *candidate_drives[] = {"/dev/sda", "/dev/sdb", "/dev/hda", NULL};
+    const char *candidate_drives[] = {"/dev/sda", "/dev/vda", "/dev/sdb", "/dev/hda", NULL};
     const char *target_drive = NULL;
     uint64_t target_sectors = 0;
 
@@ -1027,8 +1027,20 @@ int main(int argc, char *argv[]) {
     print_flush();
 
     // Populate /etc/ files
-    const char *osrel = "NAME=\"KyroOS\"\nVERSION=\"26.11.13 (Carbon)\"\nID=kyroos\nPRETTY_NAME=\"KyroOS Carbon\"\n";
-    install_buffer_to_fat(osrel, strlen(osrel), &g_dir_etc, "os-release");
+    kyro_os_version_t osver;
+    kyro_get_os_version(&osver);
+
+    char osver_buf[256];
+    snprintf(osver_buf, sizeof(osver_buf),
+             "NAME=%s\nVERSION=%s\nCODENAME=%s\nBUILD=%s\nPRETTY_NAME=%s\n",
+             osver.name, osver.version, osver.codename, osver.build, osver.pretty_name);
+    install_buffer_to_fat(osver_buf, (uint32_t)strlen(osver_buf), &g_dir_etc, "os-version");
+
+    char osrel[256];
+    snprintf(osrel, sizeof(osrel),
+             "NAME=\"%s\"\nVERSION=\"%s (%s)\"\nID=kyroos\nPRETTY_NAME=\"%s\"\n",
+             osver.name, osver.version, osver.codename, osver.pretty_name);
+    install_buffer_to_fat(osrel, (uint32_t)strlen(osrel), &g_dir_etc, "os-release");
 
     const char *issue = "\n\033[1;36m========================================\033[0m\n\033[1;32m      Welcome to KyroOS Carbon!         \033[0m\n\033[1;36m========================================\033[0m\n\n";
     install_buffer_to_fat(issue, strlen(issue), &g_dir_etc, "issue");
@@ -1048,7 +1060,7 @@ int main(int argc, char *argv[]) {
     const char *resolv = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
     install_buffer_to_fat(resolv, strlen(resolv), &g_dir_etc, "resolv.conf");
 
-    const char *etc_files[] = {"os-release", "issue", "hostname", "passwd", "shadow", "group", "resolv.conf", NULL};
+    const char *etc_files[] = {"os-version", "os-release", "issue", "hostname", "passwd", "shadow", "group", "resolv.conf", NULL};
     for (int i = 0; etc_files[i]; i++) {
         if (conf_len < (int)sizeof(limine_conf_buf) - 128) {
             conf_len += snprintf(limine_conf_buf + conf_len, sizeof(limine_conf_buf) - conf_len,

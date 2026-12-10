@@ -34,3 +34,6 @@ SOUL.md
 USER.md
 /memory/
 .aider*
+
+# Python test and build tools
+__pycache__/

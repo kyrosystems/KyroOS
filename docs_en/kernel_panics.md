@@ -1,5 +1,7 @@
 # Kernel Panic
 
+Save the first exception, register dump, serial log and matching `build/kernel/kyroos.elf`. Decode a kernel instruction address with `addr2line -f -e build/kernel/kyroos.elf ADDRESS`. Source lines require debug symbols. For a userspace fault, use the matching executable from `build/isodir/bin`.
+
 ## 1. Definition
 
 **Kernel Panic** is a critical error handling mechanism in the KyroOS kernel. This state arises when an unrecoverable error is detected that jeopardizes the integrity of the system and its data. When the kernel enters a panic state, it immediately halts the normal execution of all processes, saves the maximum possible amount of diagnostic information for subsequent analysis, and stops the system to prevent further damage.

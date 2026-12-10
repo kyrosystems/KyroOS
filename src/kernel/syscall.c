@@ -97,68 +97,42 @@ static void sys_write(struct registers *regs) {
   }
 }
 
-static void canonicalize_path(const char *cwd, const char *input, char *output, size_t max_len) {
-  char combined[MAX_FILENAME_LEN * 2];
-  if (!input || input[0] == '\0') {
-    input = ".";
-  }
-  if (input[0] == '/') {
-    strncpy(combined, input, sizeof(combined) - 1);
-  } else {
-    const char *c = (cwd && cwd[0]) ? cwd : "/";
-    size_t clen = strlen(c);
-    ksprintf(combined, "%s%s%s", c, (clen > 0 && c[clen - 1] == '/') ? "" : "/", input);
-  }
-  combined[sizeof(combined) - 1] = '\0';
-
-  char stack[32][64];
-  int top = 0;
-  char *p = combined;
-
-  while (*p) {
-    while (*p == '/') p++;
-    if (!*p) break;
-    char *start = p;
-    while (*p && *p != '/') p++;
-    size_t len = p - start;
-    if (len >= 64) len = 63;
-    char token[64];
-    memcpy(token, start, len);
-    token[len] = '\0';
-
-    if (strcmp(token, ".") == 0) {
-      continue;
-    } else if (strcmp(token, "..") == 0) {
-      if (top > 0) top--;
-      continue;
-    } else {
-      if (top < 32) {
-        strncpy(stack[top++], token, 63);
-        stack[top - 1][63] = '\0';
+// Build the absolute path in one bounded buffer. Never silently shorten a
+// component: two distinct names must not alias on open, unlink or rename.
+static int canonicalize_path(const char *cwd, const char *input, char *out, size_t cap) {
+  if (!input || !*input) return -ENOENT;
+  if (cap < 2) return -ENAMETOOLONG;
+  const char *parts[2] = {input[0] == '/' || !cwd ? "" : cwd, input};
+  size_t used = 1;
+  out[0] = '/';
+  for (int i = 0; i < 2; i++) {
+    const char *p = parts[i];
+    while (*p) {
+      while (*p == '/') p++;
+      const char *start = p;
+      while (*p && *p != '/') p++;
+      size_t len = p - start;
+      if (!len || (len == 1 && start[0] == '.')) continue;
+      if (len == 2 && start[0] == '.' && start[1] == '.') {
+        while (used > 1 && out[used-1] != '/') used--;
+        if (used > 1) used--;
+        continue;
       }
+      if (used + (used > 1) + len >= cap) return -ENAMETOOLONG;
+      if (used > 1) out[used++] = '/';
+      memcpy(out+used,start,len);
+      used += len;
     }
   }
-
-  if (top == 0) {
-    strncpy(output, "/", max_len - 1);
-  } else {
-    output[0] = '\0';
-    for (int i = 0; i < top; i++) {
-      size_t cur_len = strlen(output);
-      if (cur_len + 1 + strlen(stack[i]) < max_len) {
-        output[cur_len] = '/';
-        strcpy(output + cur_len + 1, stack[i]);
-      }
-    }
-  }
-  output[max_len - 1] = '\0';
+  out[used] = 0;
+  return 0;
 }
 
 static vfs_node_t *resolve_for_thread(const char *path) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char canon[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, canon, sizeof(canon));
+  if (canonicalize_path(cwd,path,canon,sizeof(canon))) return NULL;
   return vfs_resolve_path(vfs_root, canon);
 }
 static void sys_open(struct registers *regs) {
@@ -176,8 +150,21 @@ static void sys_open(struct registers *regs) {
   }
   klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Resolved path: '%s'", path);
 
-  vfs_node_t *node = resolve_for_thread(path);
+  if (!*path) { regs->rax = -ENOENT; return; }
+  thread_t *owner = get_current_thread();
+  int available = 0;
+  while (available < MAX_FILES && owner->fd_table[available].type) available++;
+  if (available == MAX_FILES) { regs->rax = -EMFILE; return; }
+  char absolute[MAX_FILENAME_LEN];
+  rc = canonicalize_path(owner->cwd,path,absolute,sizeof(absolute));
+  if (rc) { regs->rax = rc; return; }
+  vfs_node_t *node = vfs_resolve_path(vfs_root,absolute);
+  if (path[strlen(path)-1] == '/' && (!node || !(node->flags & VFS_DIRECTORY))) {
+    regs->rax = node ? -ENOTDIR : -ENOENT;
+    return;
+  }
 
+  if (node && (flags & O_CREAT) && (flags & O_EXCL)) { regs->rax = -EEXIST; return; }
   // Handle O_CREAT flag
   if (!node && (flags & O_CREAT)) {
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: File '%s' not found, O_CREAT set. Attempting to create.", path);
@@ -221,6 +208,8 @@ static void sys_open(struct registers *regs) {
       return;
     }
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Creating file '%s' in parent '%s'", filename, parent_path);
+    int perm = vfs_check_parent_write(parent_node);
+    if (perm) { regs->rax = perm; return; }
     if (vfs_create(parent_node, filename, 0) != 0) {
       regs->rax = (uint64_t)-1;                                // Creation failed
       klog(LOG_ERROR, "SYSCALL_EXIT: sys_open: Failed to create file %s. Returning -1.", path);
@@ -242,7 +231,7 @@ static void sys_open(struct registers *regs) {
                          (uint16_t)vfs_default_mode_for(node->flags, tc));
     }
   } else if (!node) {
-    regs->rax = (uint64_t)-1; // File not found and O_CREAT not set
+    regs->rax = (uint64_t)-ENOENT;
     klog(LOG_WARN, "SYSCALL_EXIT: sys_open: File not found: %s. O_CREAT not set. Returning -1.", path);
     return;
   }
@@ -250,8 +239,8 @@ static void sys_open(struct registers *regs) {
   // File exists or was created, now handle other flags
   // Permission check for the requested access mode
   {
-    int amode = (flags & O_WRONLY) ? 2 : ((flags & O_RDWR) ? 2 : 4);
-    if (flags & O_RDWR) amode = 2 | 4;
+    int amode = ((flags & O_RDONLY) ? 4 : 0) | ((flags & O_WRONLY) ? 2 : 0);
+    if (!amode || ((flags & O_TRUNC) && !(flags & O_WRONLY))) { regs->rax = -EINVAL; return; }
     int ac = vfs_check_access(node, amode);
     if (ac != 0) { regs->rax = (uint64_t)ac; return; }
   }
@@ -266,6 +255,7 @@ static void sys_open(struct registers *regs) {
       t->fd_table[i].type = FD_TYPE_FILE;
       t->fd_table[i].data.file.node = node;
       t->fd_table[i].data.file.flags = flags;
+      t->fd_table[i].cloexec = (flags & O_CLOEXEC) != 0;
       FD_OFFSET(t->fd_table[i]) =
           (flags & O_APPEND) ? node->length
                              : 0; // Set initial offset for append
@@ -396,7 +386,8 @@ static void sys_mkdir(struct registers *regs) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char full_path[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, full_path, sizeof(full_path));
+  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
+  if (path_rc) { regs->rax = path_rc; return; }
 
   char parent_path[MAX_FILENAME_LEN];
   char child_name[MAX_FILENAME_LEN];
@@ -442,7 +433,7 @@ static void sys_mkdir(struct registers *regs) {
 }
 
 static void sys_readdir(struct registers *regs) {
-  /* ABI: small values are fds; large values are legacy raw node pointers. */
+  // A userspace descriptor must never be treated as a kernel pointer.
   vfs_node_t *node = NULL;
   uint64_t rd = regs->rdi;
   if (rd < MAX_FILES) {
@@ -452,7 +443,8 @@ static void sys_readdir(struct registers *regs) {
     node = t->fd_table[rd].data.file.node;
     if (!(node->flags & VFS_DIRECTORY)) { regs->rax = -ENOTDIR; return; }
   } else {
-    node = (vfs_node_t *)rd;
+    regs->rax = -EBADF;
+    return;
   }
   uint32_t index = (uint32_t)regs->rsi;
   struct dirent *dir_entry =
@@ -485,7 +477,8 @@ static void sys_unlink(struct registers *regs) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char full_path[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, full_path, sizeof(full_path));
+  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
+  if (path_rc) { regs->rax = path_rc; return; }
 
   char parent_path[MAX_FILENAME_LEN];
   char child_name[MAX_FILENAME_LEN];
@@ -528,7 +521,8 @@ static void sys_rmdir(struct registers *regs) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char full_path[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, full_path, sizeof(full_path));
+  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
+  if (path_rc) { regs->rax = path_rc; return; }
 
   char parent_path[MAX_FILENAME_LEN];
   char child_name[MAX_FILENAME_LEN];
@@ -588,7 +582,7 @@ static void sys_socket(struct registers *regs) {
 static void sys_connect(struct registers *regs) {
   int fd = (int)regs->rdi;
   sockaddr_in_t *addr = (sockaddr_in_t *)regs->rsi;
-  // int addrlen = (int)regs->rdx; // Not used yet, assuming sockaddr_in_t size
+  if (regs->rdx < sizeof(sockaddr_in_t)) { regs->rax = -EINVAL; return; }
 
   thread_t *t = get_current_thread();
   if (!t || fd < 0 || fd >= MAX_FILES || t->fd_table[fd].type != FD_TYPE_SOCKET) {
@@ -609,7 +603,7 @@ static void sys_connect(struct registers *regs) {
 static void sys_bind(struct registers *regs) {
   int fd = (int)regs->rdi;
   sockaddr_in_t *addr = (sockaddr_in_t *)regs->rsi;
-  // int addrlen = (int)regs->rdx; // Not used yet, assuming sockaddr_in_t size
+  if (regs->rdx < sizeof(sockaddr_in_t)) { regs->rax = -EINVAL; return; }
 
   thread_t *t = get_current_thread();
   if (!t || fd < 0 || fd >= MAX_FILES || t->fd_table[fd].type != FD_TYPE_SOCKET) {
@@ -656,6 +650,11 @@ static void sys_accept(struct registers *regs) {
       return;
   }
 
+  socklen_t *lenp = (socklen_t *)regs->rdx;
+  socklen_t cap = sizeof(sockaddr_in_t);
+  if (addr && lenp && (copy_from_user(&cap,lenp,sizeof(cap)) || validate_user_write(lenp,sizeof(cap)))) {
+    regs->rax = -EFAULT; return;
+  }
   sockaddr_in_t kaddr;
   socket_t *new_sock = sock_accept(t->fd_table[fd].data.sock, addr ? &kaddr : NULL);
   if (!new_sock) {
@@ -663,7 +662,8 @@ static void sys_accept(struct registers *regs) {
     return;
   }
 
-  if (addr && copy_to_user(addr, &kaddr, sizeof(kaddr)) != 0) {
+  if (addr && lenp) *lenp = sizeof(kaddr);
+  if (addr && cap && copy_to_user(addr, &kaddr, cap < sizeof(kaddr) ? cap : sizeof(kaddr)) != 0) {
     sock_close(new_sock);
     regs->rax = (uint64_t)-EFAULT;
     return;
@@ -919,7 +919,8 @@ static void sys_exec(struct registers *regs) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char canon[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, canon, sizeof(canon));
+  int path_rc = canonicalize_path(cwd,path,canon,sizeof(canon));
+  if (path_rc) { regs->rax = path_rc; return; }
 
   vfs_node_t *node = vfs_resolve_path(vfs_root, canon);
   rc = vfs_check_exec(node);
@@ -1384,7 +1385,8 @@ static void sys_chdir(struct registers *regs) {
   thread_t *t = get_current_thread();
   const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
   char canon[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, canon, sizeof(canon));
+  int path_rc = canonicalize_path(cwd,path,canon,sizeof(canon));
+  if (path_rc) { regs->rax = path_rc; return; }
   vfs_node_t *node = vfs_resolve_path(vfs_root, canon);
   if (!node) { regs->rax = -ENOENT; return; }
   if (!(node->flags & VFS_DIRECTORY)) { regs->rax = -ENOTDIR; return; }
@@ -1506,6 +1508,7 @@ static void sys_dup(struct registers *regs) {
       if (fd_duplicate(&t->fd_table[i], &t->fd_table[fd]) < 0) {
         regs->rax = -ENOMEM; return;
       }
+      t->fd_table[i].cloexec = 0;
       regs->rax = i;
       return;
     }
@@ -1526,6 +1529,7 @@ static void sys_dup2(struct registers *regs) {
   if (fd_duplicate(&t->fd_table[fd2], &t->fd_table[fd]) < 0) {
     regs->rax = -ENOMEM; return;
   }
+  t->fd_table[fd2].cloexec = 0;
   regs->rax = fd2;
 }
 
@@ -1694,10 +1698,10 @@ static void sys_net_ifconf(struct registers *regs) {
     if (count >= max_entries) break;
     memset(&buf[count], 0, sizeof(struct ifinfo));
     // Device name: prefer deviceman name when available.
-    if (dev->dev && dev->dev->name)
+    if (dev->dev && dev->dev->name[0])
       strncpy(buf[count].name, dev->dev->name, sizeof(buf[count].name) - 1);
     else
-      strncpy(buf[count].name, "eth", sizeof(buf[count].name) - 1);
+      strncpy(buf[count].name, (dev->flags & IFF_LOOPBACK) ? "lo" : "eth", sizeof(buf[count].name) - 1);
     buf[count].name[sizeof(buf[count].name) - 1] = '\0';
     memcpy(buf[count].mac, dev->mac_addr, 6);
     // IPv4 config is global in this stack (DHCP); report per interface.
@@ -1783,9 +1787,10 @@ static void sys_execve(struct registers *regs) {
   int rc = copy_user_string(path, user_path, sizeof(path));
   if (rc) { regs->rax = (uint64_t)rc; return; }
 
+  bool replace = regs->rax == SYS_EXEC_IMAGE;
   #define EXECVE_MAX_ARGS 32
-  #define EXECVE_ARG_LEN  128
-  char *kargs = (char *)kmalloc(EXECVE_MAX_ARGS * EXECVE_ARG_LEN);
+  #define EXECVE_ARG_LEN  256
+  char *kargs = (char *)kmalloc(2 * EXECVE_MAX_ARGS * EXECVE_ARG_LEN);
   if (!kargs) { regs->rax = (uint64_t)-ENOMEM; return; }
 
   int argc = 0;
@@ -1817,18 +1822,36 @@ static void sys_execve(struct registers *regs) {
   if (!argc) { kargv[0] = path; argc = 1; }
   kargv[argc] = NULL;
 
+  char **user_env = (char **)regs->rdx;
+  char *env[EXECVE_MAX_ARGS+1] = {0};
+  for (int i = 0; user_env && i <= EXECVE_MAX_ARGS; i++) {
+    char *value;
+    if (copy_from_user(&value, &user_env[i], sizeof(value))) {
+      kfree(kargs); regs->rax = -EFAULT; return;
+    }
+    if (!value) break;
+    if (i == EXECVE_MAX_ARGS) { kfree(kargs); regs->rax = -E2BIG; return; }
+    env[i] = kargs + (EXECVE_MAX_ARGS+i)*EXECVE_ARG_LEN;
+    rc = copy_user_string(env[i], value, EXECVE_ARG_LEN);
+    if (rc) { kfree(kargs); regs->rax = rc == -ENAMETOOLONG ? -E2BIG : rc; return; }
+  }
+
   thread_t *cur = get_current_thread();
   const char *cwd = (cur && cur->cwd[0]) ? cur->cwd : "/";
   char canon[MAX_FILENAME_LEN];
-  canonicalize_path(cwd, path, canon, sizeof(canon));
-  vfs_node_t *node = vfs_resolve_path(vfs_root, canon);
-  if (!node && path[0] != '/') {
-    char bin_path[MAX_FILENAME_LEN];
-    ksprintf(bin_path, "/bin/%s", path);
-    node = vfs_resolve_path(vfs_root, bin_path);
-    if (node) {
-      strncpy(canon, bin_path, sizeof(canon) - 1);
-      canon[sizeof(canon) - 1] = '\0';
+  vfs_node_t *node = NULL;
+  if (*path && (replace || strchr(path, '/'))) {
+    rc = canonicalize_path(cwd,path,canon,sizeof(canon));
+    if (rc) { kfree(kargs); regs->rax = rc; return; }
+    node = vfs_resolve_path(vfs_root, canon);
+  } else if (*path && strlen(path) < 64) {
+    // Legacy spawn callers pass bare names. Never search an implicit cwd.
+    static const char *dirs[] = {"/usr/local/bin/", "/usr/bin/", "/bin/",
+                                 "/usr/local/sbin/", "/usr/sbin/", "/sbin/"};
+    for (size_t i = 0; i < sizeof(dirs)/sizeof(*dirs); i++) {
+      ksprintf(canon, "%s%s", dirs[i], path);
+      node = vfs_resolve_path(vfs_root, canon);
+      if (node && !vfs_check_exec(node)) break;
     }
   }
   rc = vfs_check_exec(node);
@@ -1838,16 +1861,18 @@ static void sys_execve(struct registers *regs) {
     return;
   }
 
-  struct thread *th = elf_exec_as_thread_handle(canon, argc, kargv);
+  struct thread *th = elf_start(canon, argc, kargv, env, replace ? regs : NULL);
   kfree(kargs);
   if (!th) {
     regs->rax = (uint64_t)-ENOEXEC;
     return;
   }
+  if (replace) return;
   if (cur) {
     uint64_t iflags = save_interrupts_and_disable();
     th->parent_id = cur->id;
     for (int i = 0; i < MAX_FILES; i++) {
+      if (cur->fd_table[i].cloexec) { fd_release(&th->fd_table[i]); continue; }
       if (fd_duplicate(&th->fd_table[i], &cur->fd_table[i]) < 0) {
         for (int j = 0; j < i; j++) {
           fd_release(&th->fd_table[j]);
@@ -2205,6 +2230,259 @@ void sys_pci_list(struct registers *regs) {
   regs->rax = count;
 }
 
+#include "posix_io.h"
+static void sys_getppid(struct registers *r) {
+  r->rax = get_current_thread()->parent_id;
+}
+
+static void sys_access(struct registers *r) {
+  char path[MAX_FILENAME_LEN];
+  int rc = copy_user_string(path, (const char *)r->rdi, sizeof(path));
+  if (rc) { r->rax = rc; return; }
+  if (r->rsi & ~7ULL) { r->rax = -EINVAL; return; }
+  vfs_node_t *node = *path ? resolve_for_thread(path) : NULL;
+  if (!node) { r->rax = -ENOENT; return; }
+  thread_t *t = get_current_thread();
+  unsigned shift = t->uid == node->uid ? 6 : t->gid == node->gid ? 3 : 0;
+  unsigned bits = (node->mode >> shift) & 7;
+  if (!t->uid) bits = (node->flags & VFS_DIRECTORY) || (node->mode & 0111) ? 7 : 6;
+  r->rax = (bits & r->rsi) == r->rsi ? 0 : -EACCES;
+}
+
+static int64_t rtc_seconds(void) {
+  static const int days[] = {0,31,59,90,120,151,181,212,243,273,304,334};
+  rtc_time_t now = rtc_get_time();
+  if (!now.month || now.month > 12 || !now.day || now.day > 31) return -1;
+  int year = now.year - 1;
+  int64_t d = (year - 1969) * 365 + year/4 - year/100 + year/400 - 477;
+  d += days[now.month-1] + now.day - 1;
+  if (now.month > 2 && !(now.year % 4) && (now.year % 100 || !(now.year % 400))) d++;
+  return ((d * 24 + now.hour) * 60 + now.minute) * 60 + now.second;
+}
+
+static void sys_clock(struct registers *r) {
+  bool res = r->rax == SYS_CLOCK_GETRES;
+  struct timespec ts = {0};
+  if (r->rdi == CLOCK_MONOTONIC) {
+    uint64_t ticks = res ? 1 : timer_get_ticks();
+    ts.tv_sec = ticks / 100;
+    ts.tv_nsec = (ticks % 100) * 10000000;
+  } else if (r->rdi == CLOCK_REALTIME) {
+    ts.tv_sec = res ? 1 : rtc_seconds();
+    if (ts.tv_sec < 0) { r->rax = -EIO; return; }
+  } else { r->rax = -EINVAL; return; }
+  r->rax = res && !r->rsi ? 0 : copy_to_user((void *)r->rsi, &ts, sizeof(ts));
+}
+
+static void sys_nanosleep(struct registers *r) {
+  struct timespec ts;
+  if (copy_from_user(&ts, (void *)r->rdi, sizeof(ts))) { r->rax = -EFAULT; return; }
+  if (ts.tv_sec < 0 || ts.tv_sec > INT64_MAX/100 - 1 ||
+      ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) { r->rax = -EINVAL; return; }
+  uint64_t ticks = ts.tv_sec * 100 + (ts.tv_nsec + 9999999) / 10000000;
+  if (ticks) thread_sleep(ticks);
+  r->rax = 0;
+}
+
+static void sys_sched_yield(struct registers *r) {
+  get_current_thread()->state = THREAD_READY;
+  schedule();
+  r->rax = 0;
+}
+
+static short poll_ready(thread_t *t, int fd) {
+  if (fd < 0) return 0;
+  if (fd >= MAX_FILES) return POLLNVAL;
+  fd_entry_t *f = &t->fd_table[fd];
+  if (f->type == FD_TYPE_FILE) {
+    if (f->data.file.node->flags & VFS_CHARDEVICE) return POLLOUT;
+    return POLLIN | POLLOUT;
+  }
+  if (f->type == FD_TYPE_PIPE) {
+    pipe_t *p = f->data.pipe.pipe;
+    if (f->data.pipe.is_write)
+      return p->read_closed ? POLLERR : p->data_size < PIPE_BUF_SIZE ? POLLOUT : 0;
+    return (p->data_size ? POLLIN : 0) | (p->write_closed ? POLLHUP : 0);
+  }
+  if (f->type != FD_TYPE_SOCKET) return POLLNVAL;
+  socket_t *s = f->data.sock;
+  if (s->state == SOCK_STATE_CLOSED) return POLLHUP;
+  if (s->state == SOCK_STATE_LISTENING) return s->backlog_count ? POLLIN : 0;
+  if (s->protocol != IPPROTO_TCP)
+    return POLLOUT | (s->proto_data.udp_data.count ? POLLIN : 0);
+  tcp_tcb_t *tcp = s->proto_data.tcp_tcb;
+  if (!tcp || tcp->state == TCP_STATE_CLOSED) return POLLHUP;
+  return (tcp->recv_data_len ? POLLIN : 0) |
+         (tcp->state == TCP_STATE_CLOSE_WAIT ? POLLIN | POLLHUP : 0) |
+         (tcp->state == TCP_STATE_ESTABLISHED ? POLLOUT : 0);
+}
+
+static void sys_poll(struct registers *r) {
+  struct pollfd fds[MAX_FILES];
+  if (r->rsi > MAX_FILES) { r->rax = -EINVAL; return; }
+  size_t n = r->rsi, bytes = n * sizeof(*fds);
+  void *user = (void *)r->rdi;
+  if (n && (validate_user_write(user, bytes) || copy_from_user(fds, user, bytes))) {
+    r->rax = -EFAULT; return;
+  }
+  int timeout = (int)r->rdx;
+  uint64_t start = timer_get_ticks();
+  thread_t *t = get_current_thread();
+  for (;;) {
+    int ready = 0;
+    net_poll();
+    for (size_t i = 0; i < n; i++) {
+      fds[i].revents = poll_ready(t, fds[i].fd) &
+                       (fds[i].events | POLLERR | POLLHUP | POLLNVAL);
+      if (fds[i].revents) ready++;
+    }
+    if (ready || (timeout >= 0 && timer_get_ticks()-start >= ((uint64_t)timeout+9)/10)) {
+      r->rax = n && copy_to_user(user, fds, bytes) ? -EFAULT : ready;
+      return;
+    }
+    thread_sleep(1);
+  }
+}
+
+static void sys_socket_query(struct registers *r) {
+  thread_t *t = get_current_thread();
+  if (r->rdi >= MAX_FILES || !t->fd_table[r->rdi].type) { r->rax = -EBADF; return; }
+  fd_entry_t *f = &t->fd_table[r->rdi];
+  if (f->type != FD_TYPE_SOCKET) { r->rax = -ENOTSOCK; return; }
+  socket_t *s = f->data.sock;
+  void *dst = (void *)r->rsi, *lenp = (void *)r->rdx;
+  const void *value = &s->remote_addr;
+  socklen_t size = sizeof(s->remote_addr), cap;
+  struct timeval tv;
+  if (r->rax == SYS_GETSOCKOPT) {
+    dst = (void *)r->r10;
+    lenp = (void *)r->r8;
+    if (r->rsi != SOL_SOCKET) { r->rax = -ENOPROTOOPT; return; }
+    if (r->rdx == SO_TYPE) {
+      value = &s->type; size = sizeof(s->type);
+    } else if (r->rdx == SO_RCVTIMEO || r->rdx == SO_SNDTIMEO) {
+      uint32_t ms = r->rdx == SO_RCVTIMEO ? s->recv_timeout_ms : s->snd_timeout_ms;
+      tv = (struct timeval){ms / 1000, (ms % 1000) * 1000};
+      value = &tv; size = sizeof(tv);
+    } else { r->rax = -ENOPROTOOPT; return; }
+  } else if (s->state != SOCK_STATE_CONNECTED) { r->rax = -ENOTCONN; return; }
+  if (copy_from_user(&cap, lenp, sizeof(cap)) || validate_user_write(lenp, sizeof(cap))) {
+    r->rax = -EFAULT; return;
+  }
+  if (cap < size && r->rax == SYS_GETSOCKOPT) size = cap;
+  if (cap && copy_to_user(dst, value, cap < size ? cap : size)) { r->rax = -EFAULT; return; }
+  r->rax = copy_to_user(lenp, &size, sizeof(size));
+}
+
+static void sys_positional_io(struct registers *r) {
+  if (r->rdi >= MAX_FILES) { r->rax = -EBADF; return; }
+  fd_entry_t *f = &get_current_thread()->fd_table[r->rdi];
+  if (!f->type) { r->rax = -EBADF; return; }
+  if (f->type != FD_TYPE_FILE) { r->rax = -ESPIPE; return; }
+  vfs_node_t *node = f->data.file.node;
+  bool writing = r->rax == SYS_PWRITE;
+  if (!(f->data.file.flags & (writing ? O_WRONLY : O_RDONLY))) { r->rax = -EBADF; return; }
+  if (!(node->flags & VFS_FILE)) { r->rax = -ESPIPE; return; }
+  if (r->r10 > UINT32_MAX || r->rdx > UINT32_MAX - r->r10) { r->rax = -EINVAL; return; }
+  if (!r->rdx) { r->rax = 0; return; }
+  void *buf = (void *)r->rsi;
+  if (writing ? validate_user_pointer(buf, r->rdx) : validate_user_write(buf, r->rdx)) {
+    r->rax = -EFAULT; return;
+  }
+  r->rax = writing ? vfs_write(node, r->r10, r->rdx, buf) : vfs_read(node, r->r10, r->rdx, buf);
+  if (writing && !r->rax) r->rax = -EIO;
+}
+
+static void sys_fcntl(struct registers *r) {
+  thread_t *t = get_current_thread();
+  if (r->rdi >= MAX_FILES || !t->fd_table[r->rdi].type) { r->rax = -EBADF; return; }
+  fd_entry_t *fd = &t->fd_table[r->rdi];
+  switch (r->rsi) {
+    case F_GETFD: r->rax = fd->cloexec ? FD_CLOEXEC : 0; return;
+    case F_SETFD: fd->cloexec = (r->rdx & FD_CLOEXEC) != 0; r->rax = 0; return;
+    case F_GETFL:
+      if (fd->type == FD_TYPE_FILE) r->rax = fd->data.file.flags & (O_RDWR|O_APPEND);
+      else if (fd->type == FD_TYPE_PIPE) r->rax = fd->data.pipe.is_write ? O_WRONLY : O_RDONLY;
+      else r->rax = O_RDWR;
+      return;
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC:
+      if (r->rdx >= MAX_FILES) { r->rax = -EINVAL; return; }
+      for (int i = (int)r->rdx; i < MAX_FILES; i++) {
+        if (t->fd_table[i].type) continue;
+        if (fd_duplicate(&t->fd_table[i],fd)) { r->rax = -ENOMEM; return; }
+        t->fd_table[i].cloexec = r->rsi == F_DUPFD_CLOEXEC;
+        r->rax = i;
+        return;
+      }
+      r->rax = -EMFILE;
+      return;
+    default: r->rax = -EINVAL;
+  }
+}
+
+static void sys_truncate(struct registers *r) {
+  vfs_node_t *node;
+  if ((int64_t)r->rsi < 0) { r->rax = -EINVAL; return; }
+  if (r->rax == SYS_FTRUNCATE) {
+    if (r->rdi >= MAX_FILES) { r->rax = -EBADF; return; }
+    fd_entry_t *f = &get_current_thread()->fd_table[r->rdi];
+    if (f->type != FD_TYPE_FILE || !(f->data.file.flags & O_WRONLY)) { r->rax = -EBADF; return; }
+    node = f->data.file.node;
+  } else {
+    char path[MAX_FILENAME_LEN];
+    int rc = copy_user_string(path,(void *)r->rdi,sizeof(path));
+    if (rc || !*path) { r->rax = rc ? rc : -ENOENT; return; }
+    node = resolve_for_thread(path);
+    rc = vfs_check_access(node,2);
+    if (rc) { r->rax = rc; return; }
+  }
+  r->rax = kyrofs_truncate(node,r->rsi);
+}
+
+static void sys_rename(struct registers *r) {
+  char src[MAX_FILENAME_LEN], dst[MAX_FILENAME_LEN], tmp[MAX_FILENAME_LEN];
+  const char *cwd = get_current_thread()->cwd;
+  for (int i = 0; i < 2; i++) {
+    int rc = copy_user_string(tmp,(void *)(i ? r->rsi : r->rdi),sizeof(tmp));
+    if (rc || !*tmp) { r->rax = rc ? rc : -ENOENT; return; }
+    if (tmp[strlen(tmp)-1] == '/') { r->rax = -ENOTDIR; return; }
+    rc = canonicalize_path(cwd,tmp,i ? dst : src,sizeof(tmp));
+    if (rc) { r->rax = rc; return; }
+  }
+  r->rax = kyrofs_rename(src,dst);
+}
+
+static void sys_vector_io(struct registers *r) {
+  struct iovec vec[IOV_MAX];
+  if (r->rdi >= MAX_FILES || !get_current_thread()->fd_table[r->rdi].type) { r->rax = -EBADF; return; }
+  if (r->rdx > IOV_MAX) { r->rax = -EINVAL; return; }
+  if (!r->rdx) { r->rax = 0; return; }
+  if (copy_from_user(vec,(void *)r->rsi,r->rdx*sizeof(*vec))) { r->rax = -EFAULT; return; }
+  size_t total = 0;
+  bool writing = r->rax == SYS_WRITEV;
+  for (unsigned i = 0; i < r->rdx; i++) {
+    size_t n = vec[i].iov_len;
+    if (n > 1024*1024 - total) { r->rax = -EINVAL; return; }
+    if (n && (writing ? validate_user_pointer(vec[i].iov_base,n) :
+                         validate_user_write(vec[i].iov_base,n))) { r->rax = -EFAULT; return; }
+    total += n;
+  }
+  if (!total) { r->rax = 0; return; }
+  // Delegate regular file vectors directly. Datagram and pipe boundaries need a single transfer.
+  if (get_current_thread()->fd_table[r->rdi].type != FD_TYPE_FILE) { r->rax = -EOPNOTSUPP; return; }
+  size_t done = 0;
+  for (unsigned i = 0; i < r->rdx; i++) {
+    if (!vec[i].iov_len) continue;
+    struct registers call = {.rdi=r->rdi,.rsi=(uintptr_t)vec[i].iov_base,.rdx=vec[i].iov_len};
+    if (writing) sys_write(&call); else sys_read(&call);
+    if ((int64_t)call.rax < 0) { r->rax = done ? done : call.rax; return; }
+    done += call.rax;
+    if (call.rax < vec[i].iov_len) break;
+  }
+  r->rax = done;
+}
+
 void syscall_init() {
   memset(syscall_table, 0, sizeof(syscall_table));
   syscall_table[SYS_EXIT] = sys_exit;
@@ -2275,6 +2553,13 @@ void syscall_init() {
   syscall_table[SYS_FORK] = sys_fork;
   syscall_table[SYS_WAITPID] = sys_waitpid;
   syscall_table[SYS_EXECVE] = sys_execve;
+  syscall_table[SYS_EXEC_IMAGE] = sys_execve;
+  syscall_table[SYS_FCNTL] = sys_fcntl;
+  syscall_table[SYS_RENAME] = sys_rename;
+  syscall_table[SYS_TRUNCATE] = sys_truncate;
+  syscall_table[SYS_FTRUNCATE] = sys_truncate;
+  syscall_table[SYS_READV] = sys_vector_io;
+  syscall_table[SYS_WRITEV] = sys_vector_io;
   syscall_table[SYS_PIPE] = sys_pipe;
   syscall_table[SYS_MMAP] = sys_mmap;
   syscall_table[SYS_MPROTECT] = sys_mprotect;
@@ -2286,6 +2571,17 @@ void syscall_init() {
   syscall_table[SYS_GET_GPU_INFO] = sys_get_gpu_info;
   syscall_table[SYS_SLEEP] = sys_sleep;
   syscall_table[SYS_PCI_LIST] = sys_pci_list;
+  syscall_table[SYS_GETPPID] = sys_getppid;
+  syscall_table[SYS_ACCESS] = sys_access;
+  syscall_table[SYS_CLOCK_GETTIME] = sys_clock;
+  syscall_table[SYS_CLOCK_GETRES] = sys_clock;
+  syscall_table[SYS_NANOSLEEP] = sys_nanosleep;
+  syscall_table[SYS_POLL] = sys_poll;
+  syscall_table[SYS_GETPEERNAME] = sys_socket_query;
+  syscall_table[SYS_GETSOCKOPT] = sys_socket_query;
+  syscall_table[SYS_PREAD] = sys_positional_io;
+  syscall_table[SYS_PWRITE] = sys_positional_io;
+  syscall_table[SYS_SCHED_YIELD] = sys_sched_yield;
   klog(LOG_INFO, "Syscall handler expanded.");
 }
 
@@ -2295,8 +2591,8 @@ void syscall_init() {
 void syscall_audit_table() {
   int missing = 0;
   for (int i = 0; i < 256; i++) {
-    if (syscall_table[i] == 0 && i <= SYS_PCI_LIST && i != SYS_SEND && i != SYS_DISPLAY_CTL) {
-      if (i >= SYS_SENDTO && i <= SYS_PCI_LIST) missing++;
+    if (syscall_table[i] == 0 && i < KYROOS_NR_SYSCALLS && i != SYS_SEND && i != SYS_DISPLAY_CTL) {
+      if (i >= SYS_SENDTO && i < KYROOS_NR_SYSCALLS) missing++;
     }
   }
   if (missing)

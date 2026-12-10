@@ -33,6 +33,7 @@ typedef struct block_meta {
     struct block_meta *next;
     int free;
     uint32_t magic;
+    uint64_t padding;
 } block_meta_t;
 
 #define BLOCK_META_MAGIC 0x4D414C43 // "MALC"
@@ -71,7 +72,7 @@ static block_meta_t *request_space(block_meta_t *last, size_t size) {
 }
 
 void *malloc(size_t size) {
-    if (size == 0) return NULL;
+    if (!size || size > INTPTR_MAX - BLOCK_SIZE - 15) return NULL;
     size = (size + 15) & ~((size_t)15); // 16-byte align
 
     block_meta_t *block;
@@ -89,6 +90,13 @@ void *malloc(size_t size) {
             block->free = 0;
         }
     }
+    // Keep the remaining part of each 64 KiB arena usable for small allocations.
+    if (block->size >= size + BLOCK_SIZE + 16) {
+        block_meta_t *rest = (block_meta_t *)((char *)(block + 1) + size);
+        *rest = (block_meta_t){block->size - size - BLOCK_SIZE, block->next, 1, BLOCK_META_MAGIC, 0};
+        block->next = rest;
+        block->size = size;
+    }
     return (void *)(block + 1);
 }
 
@@ -101,6 +109,7 @@ void free(void *ptr) {
 }
 
 void *calloc(size_t num, size_t nsize) {
+    if (nsize && num > SIZE_MAX / nsize) return NULL;
     size_t total = num * nsize;
     void *p = malloc(total);
     if (p) {
@@ -127,21 +136,23 @@ void *realloc(void *ptr, size_t size) {
     return new_ptr;
 }
 
+char **environ;
 char *getenv(const char *name) {
-    (void)name;
+    if (!name || !*name || strchr(name,'=')) return NULL;
+    size_t n = strlen(name);
+    for (char **e = environ; e && *e; e++)
+        if (!strncmp(*e,name,n) && (*e)[n] == '=') return *e+n+1;
     return NULL;
 }
 
 int gettimeofday(void *tv, void *tz) {
     (void)tz;
     if (!tv) return -1;
-    uint32_t ms = uptime_ms();
-    struct my_timeval {
-        long tv_sec;
-        long tv_usec;
-    } *t = (struct my_timeval *)tv;
-    t->tv_sec = ms / 1000;
-    t->tv_usec = (ms % 1000) * 1000;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts)) return -1;
+    struct timeval *t = tv;
+    t->tv_sec = ts.tv_sec;
+    t->tv_usec = ts.tv_nsec / 1000;
     return 0;
 }
 

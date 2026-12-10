@@ -93,21 +93,25 @@ thread_t *thread_create(thread_func_t func, void *arg) {
 
 thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
                                   uint64_t program_break, int argc, char *argv[],
-                                  const char *name) {
+                                  const char *name, char **envp, struct registers *replace) {
   klog(LOG_INFO, "thread_create_userspace: entered");
   uint64_t iflags = save_interrupts_and_disable();
   if (!pml4 || argc < 0 || argc > 64 || (argc > 0 && !argv)) {
     restore_interrupts(iflags);
     return NULL;
   }
-  thread_t *thread = (thread_t *)kmalloc(sizeof(thread_t));
-  if (!thread) {
-    restore_interrupts(iflags);
-    return NULL;
+  thread_t *thread = NULL;
+  if (!replace) {
+    thread = kmalloc(sizeof(*thread));
+    if (!thread) {
+      vmm_destroy_address_space(pml4);
+      restore_interrupts(iflags);
+      return NULL;
+    }
+    memset(thread,0,sizeof(*thread));
+    thread_init_fpu(thread);
+    thread->pml4 = pml4;
   }
-  memset(thread, 0, sizeof(thread_t));
-  thread_init_fpu(thread);
-  thread->pml4 = pml4;
   uint64_t stack_base = USER_STACK_TOP - USER_STACK_SIZE;
   klog(LOG_DEBUG, "Userspace stack: vaddr_start = %p, size = %llu",
        (void *)stack_base, (uint64_t)USER_STACK_SIZE);
@@ -115,38 +119,36 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
   for (; mapped < USER_STACK_SIZE; mapped += PAGE_SIZE) {
     void *phys = pmm_alloc_page();
     if (!phys) break;
+    memset(vmm_phys_to_virt(phys), 0, PAGE_SIZE);
     vmm_map_page(pml4, (void *)(stack_base + mapped), phys,
-                 PAGE_PRESENT | PAGE_WRITE | PAGE_USER);
+                 PAGE_PRESENT | PAGE_WRITE | PAGE_USER | (vmm_nx_supported ? PAGE_NO_EXEC : 0));
   }
-  if (mapped != USER_STACK_SIZE) {
-    for (uint64_t i = 0; i < mapped; i += PAGE_SIZE) {
-      void *phys = vmm_unmap_page(pml4, (void *)(stack_base + i));
-      if (phys) pmm_free_page(phys);
-    }
-    vmm_destroy_address_space(pml4);
-    kfree(thread);
-    restore_interrupts(iflags);
-    return NULL;
+  uint64_t *user_argv = NULL;
+  if (mapped != USER_STACK_SIZE) goto fail_cleanup;
+  if (thread) {
+    thread->user_stack_base = (void *)stack_base;
+    thread->stack = kmalloc(KERNEL_STACK_SIZE);
+    if (!thread->stack) goto fail_cleanup;
   }
-  thread->user_stack_base = (void *)stack_base;
-  thread->stack = kmalloc(KERNEL_STACK_SIZE);
-  if (!thread->stack) {
-    for (uint64_t i = 0; i < USER_STACK_SIZE; i += PAGE_SIZE) {
-      void *phys = vmm_unmap_page(pml4, (void *)(stack_base + i));
-      if (phys) pmm_free_page(phys);
-    }
-    vmm_destroy_address_space(pml4);
-    kfree(thread);
-    restore_interrupts(iflags);
-    return NULL;
-  }
-
-  uint64_t *user_argv = (uint64_t *)kmalloc((size_t)(argc + 1) * sizeof(uint64_t));
-  if (!user_argv) {
-    goto fail_cleanup;
-  }
+  user_argv = kmalloc((size_t)(argc+1)*sizeof(*user_argv));
+  if (!user_argv) goto fail_cleanup;
 
   uint64_t user_sp = USER_STACK_TOP;
+  uint64_t env[33] = {0};
+  int envc = 0;
+  while (envp && envp[envc]) {
+    if (envc == 32) goto fail_cleanup;
+    size_t len = strlen(envp[envc])+1;
+    if (len > user_sp - stack_base) goto fail_cleanup;
+    user_sp = (user_sp-len) & ~15ULL;
+    vmm_memcpy_to_userspace(pml4, (void *)user_sp, envp[envc], len);
+    env[envc++] = user_sp;
+  }
+  size_t env_bytes = (envc+1) * sizeof(uint64_t);
+  if (env_bytes > user_sp-stack_base) goto fail_cleanup;
+  user_sp = (user_sp-env_bytes) & ~15ULL;
+  uint64_t env_ptr = user_sp;
+  vmm_memcpy_to_userspace(pml4, (void *)user_sp, env, env_bytes);
   for (int i = 0; i < argc; i++) {
     if (!argv[i]) goto fail_cleanup;
     size_t len = strlen(argv[i]) + 1;
@@ -176,6 +178,32 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
   if (user_sp < stack_base) goto fail_cleanup;
   uint64_t argc64 = (uint64_t)argc;
   vmm_memcpy_to_userspace(pml4, (void *)user_sp, &argc64, sizeof(argc64));
+  // Preserve the original argc / argv layout. The padding word now carries envp.
+  vmm_memcpy_to_userspace(pml4, (void *)(user_sp+8), &env_ptr, sizeof(env_ptr));
+
+  if (replace) {
+    // All fallible preparation is complete. Keep the running kernel stack and PID.
+    thread_t *self = get_current_thread();
+    pml4_t *old = self->pml4;
+    display_release(self);
+    for (int i = 0; i < MAX_FILES; i++)
+      if (self->fd_table[i].cloexec) fd_release(&self->fd_table[i]);
+    self->pml4 = pml4;
+    self->program_break = self->initial_program_break = program_break;
+    self->user_stack_base = (void *)stack_base;
+    strncpy(self->name, name, sizeof(self->name)-1);
+    self->name[sizeof(self->name)-1] = 0;
+    for (int i = 0; i < 32; ++i)
+      if (self->sig_handlers[i] != SIG_IGN) self->sig_handlers[i] = SIG_DFL;
+    thread_init_fpu(self);
+    __asm__ volatile("fxrstor (%0)" :: "r"(self->fpu_state) : "memory");
+    vmm_switch_address_space(pml4);
+    vmm_destroy_address_space(old);
+    *replace = (struct registers){.rip=entry_point, .rsp=user_sp, .rflags=0x202,
+                                  .cs=0x1b, .ss=0x23, .int_no=128};
+    restore_interrupts(iflags);
+    return self;
+  }
 
   thread->id = next_thread_id++;
   thread->state = THREAD_READY;
@@ -233,13 +261,13 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
 
 fail_cleanup:
   if (user_argv) kfree(user_argv);
-  if (thread->stack) kfree(thread->stack);
-  for (uint64_t i = 0; i < USER_STACK_SIZE; i += PAGE_SIZE) {
+  if (thread && thread->stack) kfree(thread->stack);
+  for (uint64_t i = 0; i < mapped; i += PAGE_SIZE) {
     void *phys = vmm_unmap_page(pml4, (void *)(stack_base + i));
     if (phys) pmm_free_page(phys);
   }
   vmm_destroy_address_space(pml4);
-  kfree(thread);
+  if (thread) kfree(thread);
   restore_interrupts(iflags);
   return NULL;
 }
@@ -289,6 +317,8 @@ thread_t *thread_fork(struct registers *parent_regs) {
   child->euid = parent->euid;
   child->egid = parent->egid;
   child->umask = parent->umask;
+  child->sig_mask = parent->sig_mask;
+  memcpy(child->sig_handlers, parent->sig_handlers, sizeof(child->sig_handlers));
   child->start_ticks = timer_get_ticks();
   child->exit_status = 0;
   strncpy(child->name, parent->name, sizeof(child->name) - 1);

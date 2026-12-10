@@ -46,7 +46,7 @@ void net_send_packet(uint8_t *data, size_t len) {
 #include "arp.h"
 
 static net_dev_t *lo_dev = NULL;
-static uint8_t  lo_rxbuf[2048];
+
 
 static void lo_send_packet(net_dev_t *dev, const uint8_t *buffer, size_t size) {
     dev->tx_packets++;
@@ -56,12 +56,12 @@ static void lo_send_packet(net_dev_t *dev, const uint8_t *buffer, size_t size) {
     if (size >= sizeof(ethernet_header_t)) {
         ethernet_header_t *eth = (ethernet_header_t *)buffer;
         uint16_t type = __builtin_bswap16(eth->ether_type);
-        if (type == 0x0800 && size - sizeof(ethernet_header_t) <= sizeof(lo_rxbuf)) {
-            memcpy(lo_rxbuf, buffer + sizeof(ethernet_header_t),
-                   size - sizeof(ethernet_header_t));
+        if (type == 0x0800 && size - sizeof(ethernet_header_t) <= 2048) {
+            // The sender owns the frame until this synchronous call returns.
+            // Nested ACKs must not overwrite the packet being processed.
             dev->rx_packets++;
             dev->rx_bytes += size;
-            ip_handle_packet(dev, lo_rxbuf, size - sizeof(ethernet_header_t));
+            ip_handle_packet(dev, buffer + sizeof(ethernet_header_t), size - sizeof(ethernet_header_t));
         } else {
             dev->rx_dropped++;
         }
@@ -98,7 +98,8 @@ void net_register_loopback() {
         lo_dev->next = NULL;
     }
     klog(LOG_INFO, "Network: loopback (lo) registered, 127.0.0.1");
-}net_dev_t* net_get_loopback() {
+}
+net_dev_t* net_get_loopback() {
     return lo_dev;
 }
 

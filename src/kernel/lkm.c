@@ -1,4 +1,5 @@
 #include "lkm.h"
+#include "pci.h"
 #include "elf.h"
 #include "log.h"
 #include "heap.h"
@@ -28,12 +29,16 @@ typedef struct {
 
 // List of exported kernel symbols
 static kernel_symbol_t kernel_symbols[] = {
+    {"pci_visit_devices", (uint64_t)pci_visit_devices},
+    {"pci_config_read_dword", (uint64_t)pci_config_read_dword},
+    {"pci_config_write_dword", (uint64_t)pci_config_write_dword},
+    {"pci_config_read_word", (uint64_t)pci_config_read_word},
+    {"pci_config_write_word", (uint64_t)pci_config_write_word},
     // Logging & Printing
     {"klog", (uint64_t)klog},
     {"klog_print_str", (uint64_t)klog_print_str},
     {"klog_putchar", (uint64_t)klog_putchar},
     {"ksprintf", (uint64_t)ksprintf},
-    {"snprintf", (uint64_t)ksprintf},
 
     // Memory
     {"kmalloc", (uint64_t)kmalloc},
@@ -111,25 +116,15 @@ static uint32_t lkm_dev_read(vfs_node_t *node, uint64_t offset, uint32_t size, u
 
 static uint32_t lkm_dev_write(vfs_node_t *node, uint64_t offset, uint32_t size, uint8_t *buffer) {
     (void)node; (void)offset;
-    char cmd[128];
-    if (size >= sizeof(cmd)) size = sizeof(cmd) - 1;
+    char cmd[MAX_FILENAME_LEN];
+    thread_t *t = get_current_thread();
+    if (!t || t->euid || !size || size >= sizeof(cmd)) return 0;
     memcpy(cmd, buffer, size);
-    cmd[size] = '\0';
-    // Trim newlines/spaces
-    for (int i = 0; i < (int)size; i++) {
-        if (cmd[i] == '\r' || cmd[i] == '\n' || cmd[i] == ' ') {
-            cmd[i] = '\0';
-            break;
-        }
-    }
-    if (cmd[0] == '-') {
-        // Unload command: -modulename
-        lkm_unload_module(&g_lkm_manager, cmd + 1);
-    } else if (cmd[0] != '\0') {
-        // Load command: /path/to/module.ko
-        lkm_load_module(&g_lkm_manager, cmd);
-    }
-    return size;
+    cmd[size] = 0;
+    if (cmd[size-1] == '\n') cmd[size-1] = 0;
+    int rc = cmd[0] == '-' ? lkm_unload_module(&g_lkm_manager, cmd + 1)
+                           : lkm_load_module(&g_lkm_manager, cmd);
+    return rc == 0 ? size : 0;
 }
 
 static int lkm_dev_ioctl(vfs_node_t *node, int request, void *argp) {
@@ -201,7 +196,7 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
         return -1;
     }
 
-    if (ehdr->e_type != ET_REL) {
+    if (ehdr->e_machine != 62 || ehdr->e_ident[5] != 1 || ehdr->e_type != ET_REL) {
         klog(LOG_ERROR, "LKM: Not a relocatable ELF (ET_REL).");
         return -1;
     }
@@ -237,7 +232,7 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
     for (int i = 0; i < ehdr->e_shnum; i++) {
         if (shdr[i].sh_flags & 0x2 /* SHF_ALLOC */) {
             size_t align = shdr[i].sh_addralign ? shdr[i].sh_addralign : 1;
-            if (shdr[i].sh_size > 0x10000000ULL || align > 0x100000ULL) {
+            if (shdr[i].sh_size > 0x10000000ULL || align > 4096 || (align & (align-1)) || total_size > 64*1024*1024) {
                 kfree(section_addrs);
                 return -1;
             }
@@ -312,10 +307,12 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
             for (int r = 0; r < rela_count; r++) {
                 uint32_t sym_idx = ELF64_R_SYM(rela[r].r_info);
                 uint32_t type = ELF64_R_TYPE(rela[r].r_info);
-                if (sym_idx >= sym_count) continue;
+                if (type == 0) continue;
+                if (sym_idx >= sym_count) goto bad_module;
                 const Elf64_Sym *sym = &syms[sym_idx];
 
                 size_t rel_sz = (type == 1) ? 8 : ((type == 2 || type == 4 || type == 10 || type == 11) ? 4 : 0);
+                if (!rel_sz) goto bad_module;
                 if (rel_sz && (rela[r].r_offset > shdr[target_sec].sh_size ||
                                rel_sz > shdr[target_sec].sh_size - rela[r].r_offset)) {
                     klog(LOG_ERROR, "LKM: Relocation offset out of bounds.");
@@ -326,16 +323,18 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
 
                 uint64_t S = 0;
                 if (sym->st_shndx == 0 /* SHN_UNDEF */) {
-                    if (sym->st_name >= strsec->sh_size) continue;
+                    if (sym->st_name >= strsec->sh_size || sym_strs[strsec->sh_size-1]) goto bad_module;
                     const char *sname = sym_strs + sym->st_name;
                     S = find_kernel_symbol(sname);
                     if (!S) {
                         klog(LOG_WARN, "LKM: Unresolved symbol '%s'", sname);
-                        continue;
+                        goto bad_module;
                     }
                 } else if (sym->st_shndx < ehdr->e_shnum) {
+                    if (!section_addrs[sym->st_shndx] || sym->st_value > shdr[sym->st_shndx].sh_size)
+                        goto bad_module;
                     S = section_addrs[sym->st_shndx] + sym->st_value;
-                }
+                } else goto bad_module;
 
                 uint8_t *P = target_base + rela[r].r_offset;
                 int64_t A = rela[r].r_addend;
@@ -346,7 +345,8 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
                     int64_t disp = (int64_t)S + A - (int64_t)P;
                     if (disp < -2147483648LL || disp > 2147483647LL) {
                         // Relocation displacement exceeds 32 bits. Route through 64-bit PLT trampoline!
-                        uint64_t target = (uint64_t)(S + A);
+                        if (type != 4 || A != -4) goto bad_module;
+                        uint64_t target = S;
                         uint64_t tramp_addr = 0;
                         for (int s = 0; s < plt_slot_count; s++) {
                             if (plt_slots[s].target == target) {
@@ -372,9 +372,8 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
                             plt_slots[plt_slot_count].tramp_addr = tramp_addr;
                             plt_slot_count++;
                         }
-                        if (tramp_addr) {
-                            disp = (int64_t)tramp_addr - (int64_t)P;
-                        }
+                        if (!tramp_addr) goto bad_module;
+                        disp = (int64_t)tramp_addr + A - (int64_t)P;
                     }
                     *(int32_t *)P = (int32_t)disp;
                 } else if (type == 10 /* R_X86_64_32 */) {
@@ -398,9 +397,13 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
             const char *sym_strs = (const char *)(data + strsec->sh_offset);
             int count = (int)(shdr[i].sh_size / sizeof(Elf64_Sym));
             for (int s = 0; s < count; s++) {
-                if (syms[s].st_name >= strsec->sh_size) continue;
+                if (syms[s].st_name >= strsec->sh_size || sym_strs[strsec->sh_size-1]) goto bad_module;
                 const char *sname = sym_strs + syms[s].st_name;
                 if (syms[s].st_shndx < ehdr->e_shnum && section_addrs[syms[s].st_shndx]) {
+                    size_t size = shdr[syms[s].st_shndx].sh_size;
+                    if (syms[s].st_value >= size) continue;
+                    if ((!strcmp(sname, "__lkm_init_ptr") || !strcmp(sname, "__lkm_exit_ptr")) &&
+                        size - syms[s].st_value < sizeof(void *)) goto bad_module;
                     uint64_t sym_addr = section_addrs[syms[s].st_shndx] + syms[s].st_value;
                     if (strcmp(sname, "__lkm_init_ptr") == 0) {
                         init_func = *(lkm_init_t *)sym_addr;
@@ -416,6 +419,13 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
         }
     }
 
+    bool init_ok = false, exit_ok = !exit_func;
+    for (unsigned i = 0; i < ehdr->e_shnum; i++) {
+        if (!section_addrs[i] || !(shdr[i].sh_flags & 4)) continue;
+        if ((uintptr_t)init_func - section_addrs[i] < shdr[i].sh_size) init_ok = true;
+        if ((uintptr_t)exit_func - section_addrs[i] < shdr[i].sh_size) exit_ok = true;
+    }
+    if (!init_ok || !exit_ok) goto bad_module;
     kfree(section_addrs);
 
     // Create module structure
@@ -428,7 +438,7 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
 
     memset(mod, 0, sizeof(kernel_module_t));
     strncpy(mod->name, "module", sizeof(mod->name) - 1);
-    mod->base = aligned_base;
+    mod->base = module_base; // kfree requires the original allocation
     mod->size = total_size;
     mod->init = init_func;
     mod->exit = exit_func;
@@ -450,6 +460,10 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
 
     *out_module = mod;
     return 0;
+bad_module:
+    kfree(module_base);
+    kfree(section_addrs);
+    return -ENOEXEC;
 }
 
 int lkm_load_module(lkm_manager_t *mgr, const char *path) {
@@ -459,23 +473,18 @@ int lkm_load_module(lkm_manager_t *mgr, const char *path) {
     const char *bname = strrchr(path, '/');
     bname = bname ? bname + 1 : path;
 
-    // Check if already loaded
-    if (lkm_find_module(mgr, bname)) {
-        klog(LOG_WARN, "LKM: Module '%s' already loaded.", bname);
-        return -1;
+    size_t n = strlen(bname);
+    if (!n || n >= 64) return -EINVAL;
+    char name[64];
+    strcpy(name, bname);
+    if (n > 3 && !strcmp(name+n-3, ".ko")) name[n-3] = 0;
+    if (lkm_find_module(mgr, name)) return -EEXIST;
+    char local[MAX_FILENAME_LEN];
+    if (path == bname) {
+        ksprintf(local, "/lib/modules/%s.ko", name);
+        path = local;
     }
-
     vfs_node_t *node = vfs_resolve_path(vfs_root, path);
-    if (!node) {
-        // Try /boot/modules or /modules prefix
-        char alt_path[MAX_FILENAME_LEN];
-        ksprintf(alt_path, "/boot/modules/%s", bname);
-        node = vfs_resolve_path(vfs_root, alt_path);
-        if (!node) {
-            ksprintf(alt_path, "/modules/%s", bname);
-            node = vfs_resolve_path(vfs_root, alt_path);
-        }
-    }
     if (!node) {
         klog(LOG_ERROR, "LKM: Module file not found: %s", path);
         return -1;
@@ -507,14 +516,7 @@ int lkm_load_module(lkm_manager_t *mgr, const char *path) {
         return -1;
     }
 
-    strncpy(mod->name, bname, sizeof(mod->name) - 1);
-
-    // Strip .ko suffix if present
-    char *dot = strrchr(mod->name, '.');
-    if (dot && strcmp(dot, ".ko") == 0) {
-        *dot = '\0';
-    }
-
+    strcpy(mod->name, name);
     mod->next = mgr->modules;
     mgr->modules = mod;
     mgr->module_count++;

@@ -50,6 +50,7 @@ typedef struct pci_driver {
     struct pci_driver *next;
 } pci_driver_t;
 
+void pci_visit_devices(void (*visit)(const pci_device_t *));
 void pci_init();
 void pci_register_driver(pci_driver_t *driver);
 void pci_enumerate();

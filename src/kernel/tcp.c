@@ -98,7 +98,7 @@ int tcp_connect_tcb(tcp_tcb_t *tcb, uint32_t remote_ip, uint16_t remote_port) {
     if (!tcb) return -1;
     tcb->remote_ip   = remote_ip;
     tcb->remote_port = remote_port;
-    tcb->local_ip    = ip_get_local_ip();
+    tcb->local_ip    = remote_ip == 0x7f000001 ? remote_ip : ip_get_local_ip();
     tcb->local_port  = next_local_port++;
     uint32_t isn     = 1000;
     tcb->snd_nxt     = isn;
@@ -186,6 +186,8 @@ void tcp_handle_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
 
             if (tcb->state == TCP_STATE_SYN_SENT &&
                 (hdr->flags & TCP_FLAG_SYN) && (hdr->flags & TCP_FLAG_ACK)) {
+                if (ack != tcb->snd_nxt && ack != tcb->snd_nxt+1) return;
+                tcb->snd_nxt = ack;
                 tcb->rcv_nxt = seq + 1;
                 tcb->snd_una = ack;
                 tcb->state   = TCP_STATE_ESTABLISHED;
@@ -222,7 +224,7 @@ void tcp_handle_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
                     }
                 }
 
-                if (hdr->flags & TCP_FLAG_FIN) {
+                if ((hdr->flags & TCP_FLAG_FIN) && seq + payload_len == tcb->rcv_nxt) {
                     tcb->rcv_nxt++;
                     tcp_send_packet(tcb, TCP_FLAG_ACK, NULL, 0);
                     tcb->state = TCP_STATE_CLOSE_WAIT;
@@ -255,7 +257,7 @@ void tcp_handle_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
         }
 
         if (lsock) {
-            if (lsock->backlog_count >= 16) return;
+            if (lsock->backlog_count >= lsock->backlog_limit) return;
 
             socket_t *client_sock = sock_create(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (!client_sock) return;
@@ -282,8 +284,8 @@ void tcp_handle_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
             client_sock->state = SOCK_STATE_CONNECTED;
             client_sock->local_addr = lsock->local_addr;
             client_sock->remote_addr.sin_family = AF_INET;
-            client_sock->remote_addr.sin_port = hdr->src_port;
-            client_sock->remote_addr.sin_addr = ip_hdr->src_ip;
+            client_sock->remote_addr.sin_port = __builtin_bswap16(src_port);
+            client_sock->remote_addr.sin_addr = src_ip;
 
             lsock->backlog_queue[lsock->backlog_count++] = client_sock;
             waitqueue_wakeup_all(&lsock->waiting_threads);

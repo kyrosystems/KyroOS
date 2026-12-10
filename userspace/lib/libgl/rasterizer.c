@@ -80,7 +80,7 @@ void gl_rasterize_triangle(const gl_vertex_t *v0, const gl_vertex_t *v1, const g
                 float z = b0 * v0->sz + b1 * v1->sz + b2 * v2->sz;
                 if (z < 0.0f || z > 1.0f) continue;
 
-                uint32_t iz = (uint32_t)(z * 4294967295.0f);
+                uint32_t iz = (uint32_t)(z * 4294967040.0f);
                 uint32_t idx = row + x;
 
                 if (!depth_test || iz < depth_buf[idx]) {

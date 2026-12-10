@@ -1,5 +1,7 @@
 # 4. Kernel
 
+The [scheduler](../src/kernel/scheduler.c) and [thread code](../src/kernel/thread.c) own runnable state and address spaces. The kernel supports separate spawn and image replacement operations. On replacement it preserves the PID and kernel stack and closes marked descriptors after preparing the new address space. See [process startup](userspace.md).
+
 ## 4.1. Kernel Structure
 
 The KyroOS kernel has a **monolithic** architecture. This means that all core components — memory management, task scheduler, file system, network stack, and device drivers — reside in a single address space and execute at privilege level Ring 0.

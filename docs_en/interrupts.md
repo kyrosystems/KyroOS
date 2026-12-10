@@ -1,5 +1,7 @@
 # 6. Interrupts and Exceptions
 
+The [system call ABI](syscalls.md) uses vector 128. For timer-related failures, the monotonic clock advances at 100 Hz. `nanosleep` rounds requests up to ticks, and `poll` treats a zero timeout as an immediate probe. Check [the handlers](../src/kernel/syscall.c).
+
 The architecture for handling interrupts and exceptions in KyroOS is fundamental for interacting with hardware, processing errors, and implementing multitasking. It is built upon the Interrupt Descriptor Table (IDT) of the x86-64 architecture.
 
 ## 6.1. Handling Architecture

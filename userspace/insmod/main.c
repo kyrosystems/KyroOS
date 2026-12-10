@@ -18,11 +18,9 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    int len = strlen(argv[1]);
-    int written = write(fd, argv[1], len);
+    int rc = ioctl(fd, 1, argv[1]);
     close(fd);
-
-    if (written < len) {
+    if (rc < 0) {
         puts("insmod: failed to load module '");
         puts(argv[1]);
         puts("'\n");

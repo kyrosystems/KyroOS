@@ -290,7 +290,7 @@ static void cmd_kyrofetch() {
     uint64_t used_mem = pmm_get_used_memory();
     uint32_t ip = ip_get_local_ip();
 
-    kprintf("KyroOS Titanium %s\n", OS_VERSION);
+    kprintf("KyroOS %s\n", OS_VERSION);
     kprintf("------------------------------\n");
     kprintf("CPU:     %s\n", cpu_model);
     kprintf("RAM:     %llu MB / %llu MB\n", used_mem / 1024 / 1024, total_mem / 1024 / 1024);

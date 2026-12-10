@@ -71,7 +71,12 @@ static int virtio_blk_rw(uint64_t sector, uint32_t count, void *buffer, int is_w
 static int virtio_blk_ioctl(vfs_node_t *node, int request, void *arg) {
     (void)node;
     if (!arg) return -1;
-    if (request == IDE_IOCTL_READ_BLOCKS) {
+    if (request == IDE_IOCTL_GET_DISK_INFO) {
+        ide_disk_info_t *info = (ide_disk_info_t *)arg;
+        info->total_sectors = g_capacity_sectors;
+        info->bytes_per_sector = 512;
+        return 0;
+    } else if (request == IDE_IOCTL_READ_BLOCKS) {
         ide_read_blocks_t *rb = (ide_read_blocks_t *)arg;
         if (!rb->buffer) return -1;
         if (rb->count == 0) return 0;
@@ -87,6 +92,41 @@ static int virtio_blk_ioctl(vfs_node_t *node, int request, void *arg) {
         return virtio_blk_rw(wb->lba, wb->count, (void *)(uintptr_t)wb->buffer, 1);
     }
     return -1;
+}
+
+static uint32_t virtio_blk_vfs_rw(uint64_t offset, uint32_t size, uint8_t *buffer, int is_write) {
+    if (!buffer || size == 0) return 0;
+    static uint8_t sec_buf[512] __attribute__((aligned(16)));
+    uint32_t done = 0;
+    while (done < size) {
+        uint64_t cur_off = offset + done;
+        uint64_t lba = cur_off / 512;
+        uint32_t in_sec = (uint32_t)(cur_off % 512);
+        uint32_t chunk = 512 - in_sec;
+        if (chunk > size - done) chunk = size - done;
+        if (is_write) {
+            if (in_sec != 0 || chunk < 512) {
+                if (virtio_blk_rw(lba, 1, sec_buf, 0) != 0) return done > 0 ? done : (uint32_t)-1;
+            }
+            memcpy(sec_buf + in_sec, buffer + done, chunk);
+            if (virtio_blk_rw(lba, 1, sec_buf, 1) != 0) return done > 0 ? done : (uint32_t)-1;
+        } else {
+            if (virtio_blk_rw(lba, 1, sec_buf, 0) != 0) return done > 0 ? done : (uint32_t)-1;
+            memcpy(buffer + done, sec_buf + in_sec, chunk);
+        }
+        done += chunk;
+    }
+    return done;
+}
+
+static uint32_t virtio_blk_vfs_read(vfs_node_t *node, uint64_t offset, uint32_t size, uint8_t *buffer) {
+    (void)node;
+    return virtio_blk_vfs_rw(offset, size, buffer, 0);
+}
+
+static uint32_t virtio_blk_vfs_write(vfs_node_t *node, uint64_t offset, uint32_t size, uint8_t *buffer) {
+    (void)node;
+    return virtio_blk_vfs_rw(offset, size, buffer, 1);
 }
 
 void virtio_blk_init(pci_device_t *dev) {
@@ -144,6 +184,8 @@ void virtio_blk_init(pci_device_t *dev) {
         strncpy(vda->name, "vda", sizeof(vda->name) - 1);
         vda->flags = VFS_BLOCKDEVICE | VFS_CHARDEVICE;
         vda->inode = vfs_get_next_inode();
+        vda->read = virtio_blk_vfs_read;
+        vda->write = virtio_blk_vfs_write;
         vda->ioctl = virtio_blk_ioctl;
         vda->length = g_capacity_sectors * 512;
         vda->mode = 0660;

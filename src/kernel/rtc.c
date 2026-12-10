@@ -45,8 +45,8 @@ rtc_time_t rtc_get_time() {
     }
 
     // Convert 12 hour clock to 24 hour clock if necessary
-    if (!(registerB & 0x02) && (time.hour & 0x80)) {
-        time.hour = ((time.hour & 0x7F) + 12) % 24;
+    if (!(registerB & 0x02)) {
+        time.hour = ((time.hour & 0x7F) % 12) + ((time.hour & 0x80) ? 12 : 0);
     }
 
     // Calculate full year

@@ -1,5 +1,7 @@
 # 10. Driver Model
 
+For an out-of-tree experiment follow the [native module walkthrough](lkm.md). The loadable interface exposes a limited symbol table. The built-in driver model below is internal to the kernel. Enumerating a PCI device does not claim it or detach its existing driver.
+
 KyroOS uses a hybrid driver model, combining dynamic discovery for modern buses with static initialization for legacy hardware.
 
 ## 10.1. Driver Architecture

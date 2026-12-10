@@ -1,21 +1,50 @@
-# KyroOS documentation (dev)
+# KyroOS Carbon handbook
 
-This directory documents the `dev` branch. Start with the [current build and run guide](build_and_run_dev.md). The older [build.md](build.md) predates the current Makefile and may contain outdated commands and artifact names.
+[Русский](../docs_ru/README.md) · [Project](../README.md) · [ABI reference](../abi/syscalls.md) · [POSIX matrix](../abi/posix_matrix.md)
 
-## Topics
+Build the ISO with `make all`, start it with `make run` and log in as `user` with an empty password. Run `posixcheck`, then `gears`. Press Q or Esc to return. Use `root` to manage packages and modules. Live changes disappear on reboot.
 
-- [Overview](overview.md), [kernel](kernel.md), [boot](boot.md), [memory](memory.md), [interrupts](interrupts.md).
-- [Userspace](userspace.md), [system calls](syscalls.md), [writing applications](writing_applications.md), [porting](porting_applications.md).
-- [Filesystem](filesystem.md), [IPC](ipc.md), [drivers](drivers.md), [networking](networking.md).
-- [Graphics](graphics.md), [graphics applications](graphics_applications.md), [graphics guide](graphics_guide.md).
-- [Debugging](debug.md), [panics](kernel_panics.md), [security](security.md), [limitations](limitations.md), [future plans](future_plans.md).
-- [Kernel modules](lkm.md), [command-line programs](posix_commands.md).
+## Getting started
 
-## Verified status versus historical documentation
+- [KyroOS: Technical Specification](overview.md)
+- [Build a live image](build.md)
+- [Development builds](build_and_run_dev.md)
+- [Reproduce the checks](testing.md)
+- [Disk installer](installer.md)
 
-- The root Makefile builds userspace, `build/kernel/kyroos.elf`, and a Limine ISO. `run` only launches an existing ISO.
-- `kyrofs_init` creates a RAM-backed root and imports Limine modules; the shell attempts to launch `/bin/<name>` through the ELF loader.
-- A source file, syscall handler, or documented command does **not** establish that it works. ELF/ring-3 execution is currently unstable; full POSIX compliance is not claimed.
-- Older filesystem, driver, network, graphics, and security descriptions are pointers for code review, not verified functionality. Check the corresponding `src/kernel/` and `src/include/` implementation and tests before relying on them.
+## Using the system
 
-When investigating a triple fault, capture QEMU's first exception (`-d int,cpu_reset -D qemu.log`) and serial output. See the [guide](build_and_run_dev.md).
+- [Shell and scripts](shell.md)
+- [KPM manifest repository](kpm.md)
+- [Live filesystem](filesystem.md)
+- [IPv4 in QEMU](networking.md)
+- [HTTPS trust boundary](tls_https_status.md)
+- [Graphics and gears](graphics.md)
+- [POSIX Commands in KyroOS](posix_commands.md)
+
+## Programs and drivers
+
+- [Add a command](writing_applications.md)
+- [Porting Applications to KyroOS](porting_applications.md)
+- [Userspace and process startup](userspace.md)
+- [Calling the kernel](syscalls.md)
+- [Pipes and descriptor readiness](ipc.md)
+- [Driver Model](drivers.md)
+- [Build and load a native module](lkm.md)
+- [Writing a graphical program](graphics_applications.md)
+- [Debugging software rendering](graphics_guide.md)
+
+## Kernel internals
+
+- [System Boot](boot.md)
+- [Kernel](kernel.md)
+- [Memory Management](memory.md)
+- [Interrupts and Exceptions](interrupts.md)
+
+## Diagnostics and roadmap
+
+- [Debugging and Logging](debug.md)
+- [Kernel Panic](kernel_panics.md)
+- [Security boundaries](security.md)
+- [Current limits](limitations.md)
+- [Development backlog](future_plans.md)

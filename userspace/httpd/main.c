@@ -24,8 +24,11 @@ int main(int argc, char **argv) {
         }
     }
 
+    kyro_os_version_t ver;
+    kyro_get_os_version(&ver);
+
     printf("\n\033[1;36m=====================================================\033[0m\n");
-    printf("\033[1;32m      KyroOS Carbon HTTP Server (v26.11.13)          \033[0m\n");
+    printf("\033[1;32m      %s %s HTTP Server (v%s)          \033[0m\n", ver.name, ver.codename, ver.version);
     printf("\033[1;36m=====================================================\033[0m\n");
     printf("[httpd] Initializing TCP server socket...\n");
 
@@ -99,18 +102,21 @@ int main(int argc, char **argv) {
                rport, method, uri, bytes);
         print_flush();
 
-        const char *http_header =
+        char http_header[256];
+        snprintf(http_header, sizeof(http_header),
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: text/html; charset=UTF-8\r\n"
-            "Server: KyroOS-Carbon/26.11.13\r\n"
-            "Connection: close\r\n\r\n";
+            "Server: %s-%s/%s\r\n"
+            "Connection: close\r\n\r\n",
+            ver.name, ver.codename, ver.version);
 
-        const char *html_part1 =
+        static char html_part1[4096];
+        snprintf(html_part1, sizeof(html_part1),
             "<!DOCTYPE html>\n"
             "<html lang=\"en\">\n"
             "<head>\n"
             "  <meta charset=\"UTF-8\">\n"
-            "  <title>KyroOS 26.11.13 Carbon</title>\n"
+            "  <title>%s</title>\n"
             "  <style>\n"
             "    body { margin:0; padding:40px; background:#121214; color:#e0e0e0; font-family:'Segoe UI',system-ui,sans-serif; }\n"
             "    .container { max-width:850px; margin:0 auto; background:#1c1d22; border:1px solid #2d3039; border-radius:12px; padding:32px; box-shadow:0 8px 32px rgba(0,0,0,0.5); }\n"
@@ -126,9 +132,9 @@ int main(int argc, char **argv) {
             "</head>\n"
             "<body>\n"
             "  <div class=\"container\">\n"
-            "    <span class=\"tag\">Kernel Architecture v26.11.13</span>\n"
-            "    <h1>KyroOS 26.11.13 Carbon</h1>\n"
-            "    <p class=\"lead\">Welcome to KyroOS Carbon, a high-performance 64-bit operating system featuring modern kernel primitives, SMP multicore scheduling, and a full POSIX-compliant userspace layer.</p>\n"
+            "    <span class=\"tag\">Kernel Architecture v%s</span>\n"
+            "    <h1>%s</h1>\n"
+            "    <p class=\"lead\">Welcome to %s %s, a high-performance 64-bit operating system featuring modern kernel primitives, SMP multicore scheduling, and a full POSIX-compliant userspace layer.</p>\n"
             "    <div class=\"grid\">\n"
             "      <div class=\"card\">\n"
             "        <h3>SMP & Synchronization</h3>\n"
@@ -156,11 +162,14 @@ int main(int argc, char **argv) {
             "      </div>\n"
             "    </div>\n"
             "    <div class=\"footer\">\n"
-            "      KyroOS Carbon 26.11.13 &bull; Powered by KyroOS Kernel &amp; Built-in HTTP Server\n"
+            "      %s %s %s &bull; Powered by KyroOS Kernel &amp; Built-in HTTP Server\n"
             "    </div>\n"
             "  </div>\n"
             "</body>\n"
-            "</html>\n";
+            "</html>\n",
+            ver.pretty_name, ver.version, ver.pretty_name,
+            ver.name, ver.codename,
+            ver.name, ver.codename, ver.version);
 
         send_string(client_fd, http_header);
         send_string(client_fd, html_part1);

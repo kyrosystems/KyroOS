@@ -57,7 +57,7 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
         klog(LOG_ERROR, "ELF: Not a 64-bit executable.");
         return result;
     }
-    if (header->e_type != ET_EXEC) {
+    if (header->e_machine != 62 || header->e_type != ET_EXEC) {
         klog(LOG_ERROR, "ELF: Not an executable file.");
         return result;
     }
@@ -78,6 +78,7 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
     klog(LOG_INFO, "ELF: Valid header found. Loading segments...");
 
     uint64_t max_vaddr = 0;
+    bool executable_entry = false;
 
     for (uint16_t i = 0; i < header->e_phnum; i++) {
         const Elf64_Phdr *p_header =
@@ -103,7 +104,8 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
             klog(LOG_ERROR, "ELF: Segment file range out of bounds.");
             return result;
         }
-        if (vaddr >= ELF_USERSPACE_END || mem_size > ELF_USERSPACE_END - vaddr) {
+        if (vaddr < PAGE_SIZE || vaddr >= USER_STACK_TOP - USER_STACK_SIZE ||
+            mem_size > USER_STACK_TOP - USER_STACK_SIZE - vaddr) {
             klog(LOG_ERROR, "ELF: Segment virtual range out of userspace bounds.");
             return result;
         }
@@ -112,6 +114,7 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
              "ELF: PT_LOAD segment %d: vaddr=%x, memsz=%x, file_offset=%x", i,
              vaddr, mem_size, file_off);
 
+        if ((p_header->p_flags & PF_X) && header->e_entry - vaddr < mem_size) executable_entry = true;
         uint64_t page_flags = PAGE_PRESENT | PAGE_USER;
         if (p_header->p_flags & PF_W)
             page_flags |= PAGE_WRITE;
@@ -123,7 +126,7 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
 
         for (uint64_t va = vstart; va < vend; va += PAGE_SIZE) {
             uint64_t *pte = elf_get_pte(pml4, va);
-            void *phys = pte ? (void *)(*pte & ~0xFFFULL) : NULL;
+            void *phys = pte ? (void *)(*pte & PHYSICAL_ADDR_MASK) : NULL;
 
             if (!phys) {
                 phys = pmm_alloc_page();
@@ -164,7 +167,7 @@ elf_load_result_t elf_load_sized(pml4_t *pml4, const uint8_t *elf_data, size_t e
     klog(LOG_INFO, "ELF: Segments loaded.");
     result.entry_point   = header->e_entry;
     result.program_break = max_vaddr;
-    result.success       = 1;
+    result.success       = executable_entry;
     return result;
 }
 
@@ -176,7 +179,7 @@ int elf_exec_as_thread(const char *path, int argc, char *argv[]) {
     return elf_exec_as_thread_handle(path, argc, argv) ? 0 : -1;
 }
 
-static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc, char *argv[], int depth) {
+static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc, char *argv[], char **envp, struct registers *replace, int depth) {
     if (!path || argc < 0 || argc > 64) {
         return NULL;
     }
@@ -216,6 +219,14 @@ static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc
             interp[idx++] = (char)buffer[p++];
         }
         interp[idx] = '\0';
+        if (!strcmp(interp, "/usr/bin/env")) {
+            while (p < file_len && (buffer[p] == ' ' || buffer[p] == '\t')) p++;
+            uint32_t first = p;
+            while (p < file_len && buffer[p] != '\n' && buffer[p] != '\r') p++;
+            if (p-first == 4 && !memcmp(buffer+first,"bash",4)) strcpy(interp,"/bin/bash");
+            else if (p-first == 2 && !memcmp(buffer+first,"sh",2)) strcpy(interp,"/bin/sh");
+            else { kfree(buffer); return NULL; }
+        }
         kfree(buffer);
 
         if (interp[0] == '\0') {
@@ -223,6 +234,7 @@ static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc
             interp[sizeof(interp) - 1] = '\0';
         }
 
+        if (!argc || vfs_check_exec(vfs_resolve_path(vfs_root,interp))) return NULL;
         int new_argc = argc + 1;
         if (new_argc > 64) {
             klog(LOG_ERROR, "ELF Exec: Too many arguments after shebang");
@@ -237,7 +249,7 @@ static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc
         }
         new_argv[new_argc] = NULL;
 
-        struct thread *th = elf_exec_as_thread_handle_depth(interp, new_argc, new_argv, depth + 1);
+        struct thread *th = elf_exec_as_thread_handle_depth(interp, new_argc, new_argv, envp, replace, depth + 1);
         kfree(new_argv);
         return th;
     }
@@ -257,7 +269,7 @@ static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc
              result.entry_point);
         return thread_create_userspace(result.entry_point, new_pml4,
                                        result.program_break,
-                                       argc, argv, path);
+                                       argc, argv, path, envp, replace);
     }
 
     klog(LOG_ERROR, "ELF Exec: Failed to load ELF");
@@ -266,5 +278,9 @@ static struct thread *elf_exec_as_thread_handle_depth(const char *path, int argc
 }
 
 struct thread *elf_exec_as_thread_handle(const char *path, int argc, char *argv[]) {
-    return elf_exec_as_thread_handle_depth(path, argc, argv, 0);
+    return elf_start(path, argc, argv, NULL, NULL);
+}
+
+struct thread *elf_start(const char *path, int argc, char **argv, char **envp, struct registers *replace) {
+    return elf_exec_as_thread_handle_depth(path, argc, argv, envp, replace, 0);
 }

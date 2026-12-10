@@ -63,6 +63,63 @@ static inline uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2,
   return (uint64_t)_sys((long)num, (long)a1, (long)a2, (long)a3, 0, 0, 0);
 }
 
+#include "posix_io.h"
+
+static inline int fcntl(int fd, int cmd, ...) {
+  int arg = 0;
+  if (cmd == F_SETFD || cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+    va_list ap;
+    va_start(ap,cmd);
+    arg = va_arg(ap,int);
+    va_end(ap);
+  }
+  return syscall(SYS_FCNTL,fd,cmd,arg);
+}
+static inline int rename(const char *from, const char *to) {
+  return syscall(SYS_RENAME,(uintptr_t)from,(uintptr_t)to,0);
+}
+static inline int truncate(const char *path, long length) {
+  return syscall(SYS_TRUNCATE,(uintptr_t)path,length,0);
+}
+static inline int ftruncate(int fd, long length) {
+  return syscall(SYS_FTRUNCATE,fd,length,0);
+}
+static inline long readv(int fd, const struct iovec *iov, int count) {
+  return syscall(SYS_READV,fd,(uintptr_t)iov,count);
+}
+static inline long writev(int fd, const struct iovec *iov, int count) {
+  return syscall(SYS_WRITEV,fd,(uintptr_t)iov,count);
+}
+static inline int getppid(void) { return syscall(SYS_GETPPID, 0, 0, 0); }
+static inline int sched_yield(void) { return syscall(SYS_SCHED_YIELD, 0, 0, 0); }
+static inline int access(const char *path, int mode) {
+  return syscall(SYS_ACCESS, (uintptr_t)path, mode, 0);
+}
+static inline int clock_gettime(int id, struct timespec *out) {
+  return syscall(SYS_CLOCK_GETTIME, id, (uintptr_t)out, 0);
+}
+static inline int clock_getres(int id, struct timespec *out) {
+  return syscall(SYS_CLOCK_GETRES, id, (uintptr_t)out, 0);
+}
+static inline int nanosleep(const struct timespec *req, struct timespec *rem) {
+  return syscall(SYS_NANOSLEEP, (uintptr_t)req, (uintptr_t)rem, 0);
+}
+static inline int poll(struct pollfd *fds, nfds_t n, int timeout) {
+  return syscall(SYS_POLL, (uintptr_t)fds, n, timeout);
+}
+static inline int getpeername(int fd, struct sockaddr_in *addr, socklen_t *len) {
+  return syscall(SYS_GETPEERNAME, fd, (uintptr_t)addr, (uintptr_t)len);
+}
+static inline int getsockopt(int fd, int level, int opt, void *val, socklen_t *len) {
+  return _sys(SYS_GETSOCKOPT, fd, level, opt, (long)val, (long)len, 0);
+}
+static inline long pread(int fd, void *buf, size_t count, long offset) {
+  return _sys(SYS_PREAD, fd, (long)buf, count, offset, 0, 0);
+}
+static inline long pwrite(int fd, const void *buf, size_t count, long offset) {
+  return _sys(SYS_PWRITE, fd, (long)buf, count, offset, 0, 0);
+}
+
 void print(const char *str);
 void print_flush(void);
 static inline void exit(int status) {
@@ -609,7 +666,12 @@ static inline int waitpid(int32_t pid, int *status, int options) {
   return (int)_sys(SYS_WAITPID, pid, (long)status, options, 0, 0, 0);
 }
 
+extern char **environ;
+char *getenv(const char *name);
 static inline int execve(const char *path, char *const argv[], char *const envp[]) {
+  return (int)_sys(SYS_EXEC_IMAGE, (long)path, (long)argv, (long)envp, 0, 0, 0);
+}
+static inline int kyro_spawn(const char *path, char *const argv[], char *const envp[]) {
   return (int)_sys(SYS_EXECVE, (long)path, (long)argv, (long)envp, 0, 0, 0);
 }
 
@@ -650,6 +712,54 @@ static inline int sethostname(const char *name, size_t len) {
 
 static inline int get_gpu_info(gpu_info_t *info) {
   return (int)_sys(SYS_GET_GPU_INFO, (long)info, 0, 0, 0, 0, 0);
+}
+
+#include <version.h>
+
+typedef struct {
+  char name[32];
+  char version[32];
+  char codename[32];
+  char build[32];
+  char pretty_name[96];
+} kyro_os_version_t;
+
+static inline void kyro_get_os_version(kyro_os_version_t *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  strncpy(out->name, "KyroOS", sizeof(out->name) - 1);
+  strncpy(out->version, KYROOS_VERSION_NUM, sizeof(out->version) - 1);
+  strncpy(out->codename, KYROOS_CODENAME, sizeof(out->codename) - 1);
+  strncpy(out->build, KYROOS_VERSION_BUILD, sizeof(out->build) - 1);
+  strncpy(out->pretty_name, KYROOS_VERSION_STRING, sizeof(out->pretty_name) - 1);
+
+  int fd = open("/etc/os-version", O_RDONLY);
+  if (fd < 0) return;
+  char buf[512];
+  int n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return;
+  buf[n] = '\0';
+
+  char *line = buf;
+  while (line && *line) {
+    char *nl = strchr(line, '\n');
+    if (nl) *nl = '\0';
+    char *cr = strchr(line, '\r');
+    if (cr) *cr = '\0';
+    if (strncmp(line, "NAME=", 5) == 0 && line[5]) {
+      strncpy(out->name, line + 5, sizeof(out->name) - 1);
+    } else if (strncmp(line, "VERSION=", 8) == 0 && line[8]) {
+      strncpy(out->version, line + 8, sizeof(out->version) - 1);
+    } else if (strncmp(line, "CODENAME=", 9) == 0 && line[9]) {
+      strncpy(out->codename, line + 9, sizeof(out->codename) - 1);
+    } else if (strncmp(line, "BUILD=", 6) == 0 && line[6]) {
+      strncpy(out->build, line + 6, sizeof(out->build) - 1);
+    } else if (strncmp(line, "PRETTY_NAME=", 12) == 0 && line[12]) {
+      strncpy(out->pretty_name, line + 12, sizeof(out->pretty_name) - 1);
+    }
+    line = nl ? (nl + 1) : NULL;
+  }
 }
 
 #endif // KYROLIB_H

@@ -59,11 +59,14 @@ int main(int argc, char **argv) {
     upt_m %= 60;
     upt_s %= 60;
 
+    kyro_os_version_t ver;
+    kyro_get_os_version(&ver);
+
     print("\n");
     printf("  \033[1;36m      /\\      \033[0m   \033[1;32mroot\033[0m@\033[1;32m%s\033[0m\n", host);
     print("  \033[1;36m     /  \\     \033[0m   ----------------------------------------\n");
-    printf("  \033[1;36m    / /\\ \\    \033[0m   \033[1;33mOS:\033[0m       KyroOS 26.11.13 Carbon (x86_64)\n");
-    printf("  \033[1;36m   / /  \\ \\   \033[0m   \033[1;33mKernel:\033[0m   KyroKernel 26.11.13-SMP\n");
+    printf("  \033[1;36m    / /\\ \\    \033[0m   \033[1;33mOS:\033[0m       %s (x86_64)\n", ver.pretty_name);
+    printf("  \033[1;36m   / /  \\ \\   \033[0m   \033[1;33mKernel:\033[0m   KyroKernel %s-SMP\n", ver.version);
     printf("  \033[1;36m  / / /\\ \\ \\  \033[0m   \033[1;33mUptime:\033[0m   %uh %um %us\n", upt_h, upt_m, upt_s);
     printf("  \033[1;36m / / /  \\ \\ \\ \033[0m   \033[1;33mShell:\033[0m    /bin/sh (KyroShell v2.0)\n");
     printf("  \033[1;36m/_/ /    \\ \\_\\\033[0m   \033[1;33mCPU:\033[0m      %s\n", cpu_str);

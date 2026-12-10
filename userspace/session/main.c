@@ -8,10 +8,10 @@ int main(int argc, char **argv) {
     if (setgid(gid) < 0 || setuid(uid) < 0) return 1;
     if (chdir(argv[3]) < 0) chdir("/");
     char *args[] = {argv[4], NULL};
-    int pid = execve(args[0], args, NULL);
+    int pid = kyro_spawn(args[0], args, NULL);
     if (pid < 0 && strcmp(args[0], "/bin/sh") != 0) {
         args[0] = "/bin/sh";
-        pid = execve(args[0], args, NULL);
+        pid = kyro_spawn(args[0], args, NULL);
     }
     if (pid < 0) return 1;
     int status = 0;

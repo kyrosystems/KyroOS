@@ -82,8 +82,26 @@
 #define SYS_DISPLAY_CTL 72
 #define SYS_SLEEP 73
 #define SYS_PCI_LIST 74
+#define SYS_GETPPID 75
+#define SYS_ACCESS 76
+#define SYS_CLOCK_GETTIME 77
+#define SYS_CLOCK_GETRES 78
+#define SYS_NANOSLEEP 79
+#define SYS_POLL 80
+#define SYS_GETPEERNAME 81
+#define SYS_GETSOCKOPT 82
+#define SYS_PREAD 83
+#define SYS_PWRITE 84
+#define SYS_SCHED_YIELD 85
+#define SYS_EXEC_IMAGE 86
+#define SYS_FCNTL 87
+#define SYS_RENAME 88
+#define SYS_TRUNCATE 89
+#define SYS_FTRUNCATE 90
+#define SYS_READV 91
+#define SYS_WRITEV 92
 
-#define KYROOS_NR_SYSCALLS 75
+#define KYROOS_NR_SYSCALLS 93
 
 /* impl flags: 1 = fully implemented, 0 = partial/not implemented */
 #define SYS_EXIT_IMPL 1
@@ -161,5 +179,23 @@
 #define SYS_DISPLAY_CTL_IMPL 0
 #define SYS_SLEEP_IMPL 1
 #define SYS_PCI_LIST_IMPL 1
+#define SYS_GETPPID_IMPL 1
+#define SYS_ACCESS_IMPL 0
+#define SYS_CLOCK_GETTIME_IMPL 0
+#define SYS_CLOCK_GETRES_IMPL 1
+#define SYS_NANOSLEEP_IMPL 0
+#define SYS_POLL_IMPL 0
+#define SYS_GETPEERNAME_IMPL 1
+#define SYS_GETSOCKOPT_IMPL 0
+#define SYS_PREAD_IMPL 0
+#define SYS_PWRITE_IMPL 0
+#define SYS_SCHED_YIELD_IMPL 1
+#define SYS_EXEC_IMAGE_IMPL 0
+#define SYS_FCNTL_IMPL 0
+#define SYS_RENAME_IMPL 0
+#define SYS_TRUNCATE_IMPL 0
+#define SYS_FTRUNCATE_IMPL 0
+#define SYS_READV_IMPL 0
+#define SYS_WRITEV_IMPL 0
 
 #endif /* SYSNUM_H */

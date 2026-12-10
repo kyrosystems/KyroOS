@@ -37,6 +37,7 @@ typedef struct {
 // Define file descriptor entry
 typedef struct {
     fd_type_t type;
+    int cloexec;
     fd_shared_t *shared;
     union {
         struct { // For files
@@ -99,7 +100,7 @@ typedef void (*thread_func_t)(void*);
 
 void thread_init();
 thread_t* thread_create(thread_func_t func, void* arg); // For kernel threads
-thread_t* thread_create_userspace(uint64_t entry_point, pml4_t* pml4, uint64_t program_break, int argc, char* argv[], const char* name); // For userspace ELFs
+thread_t* thread_create_userspace(uint64_t entry_point, pml4_t* pml4, uint64_t program_break, int argc, char* argv[], const char* name, char **envp, struct registers *replace); // For userspace ELFs
 thread_t* thread_fork(struct registers *parent_regs);
 void thread_exit();
 

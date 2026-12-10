@@ -85,10 +85,9 @@ static void mat4_mul(float *out, const float *a, const float *b) {
     float r[16];
     for (int i = 0; i < 4; i++) {
         for (int j = 0; j < 4; j++) {
-            r[i*4 + j] = a[i*4 + 0] * b[0*4 + j] +
-                        a[i*4 + 1] * b[1*4 + j] +
-                        a[i*4 + 2] * b[2*4 + j] +
-                        a[i*4 + 3] * b[3*4 + j];
+            // OpenGL stores columns consecutively and post-multiplies.
+            r[j*4+i] = a[i] * b[j*4] + a[4+i] * b[j*4+1] +
+                       a[8+i] * b[j*4+2] + a[12+i] * b[j*4+3];
         }
     }
     memcpy(out, r, 16 * sizeof(float));
@@ -104,13 +103,12 @@ int glInitKyroOS(void) {
     gl_ctx.height = gfx_get_height();
     gl_ctx.color_buffer = gfx_get_buffer();
 
-    size_t zbuf_size = gl_ctx.width * gl_ctx.height * sizeof(uint32_t);
-    if (!gl_ctx.depth_buffer) {
-        gl_ctx.depth_buffer = (uint32_t *)malloc(zbuf_size);
-    }
-    if (!gl_ctx.depth_buffer) {
-        gl_ctx.depth_buffer = gl_ctx.color_buffer;
-    }
+    if (!gl_ctx.color_buffer || !gl_ctx.width || !gl_ctx.height ||
+        gfx_get_pitch() != gl_ctx.width * sizeof(uint32_t)) return -1;
+    size_t zbuf_size = (size_t)gl_ctx.width * gl_ctx.height * sizeof(uint32_t);
+    uint32_t *depth = realloc(gl_ctx.depth_buffer, zbuf_size);
+    if (!depth) return -1;
+    gl_ctx.depth_buffer = depth;
 
     gl_ctx.vp_x = 0; gl_ctx.vp_y = 0;
     gl_ctx.vp_w = gl_ctx.width; gl_ctx.vp_h = gl_ctx.height;

@@ -31,6 +31,7 @@
 #include "tcp.h"
 #include "smp.h"
 #include "fat32.h"
+#include "version.h"
 
 static void idle_thread(void *arg) {
     (void)arg;
@@ -115,7 +116,7 @@ void kmain_x64(void) {
     // Initialize the loadable kernel module manager
     lkm_manager_init(&g_lkm_manager);
     // Load the kernel modules specified in the Limine module request
-    klog(LOG_INFO, "KyroOS 26.11.13 Carbon Ready.");
+    klog(LOG_INFO, "%s Ready.", KYROOS_VERSION_STRING);
     selftest_init(); // boot-time integration tests
     // Start userspace init (PID 1) or shell in true Ring 3 userspace
     struct thread *init_th = elf_exec_as_thread_handle("/bin/init", 1, (char *[]){"/bin/init", NULL});

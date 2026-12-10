@@ -1,5 +1,7 @@
 # 15. Debugging and Logging
 
+Start with `python3 tests/console_smoke.py --trace`. Inspect `build/test/console/std/serial.log` and `cpu.log` from the same run. Match the first exception to the preceding guest command. Save the logs and ISO number before repeating the test.
+
 KyroOS provides various debugging and logging mechanisms to ensure stability, diagnose errors, and aid development.
 
 ## 15.1. Debug Interfaces

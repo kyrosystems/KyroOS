@@ -2,197 +2,100 @@
 #include <GL/glu.h>
 #include <kyroolib.h>
 #include <kyroos_gfx.h>
-#include <stdbool.h>
+#include <math.h>
 
-static void draw_cube(void) {
-    glBegin(GL_QUADS);
+typedef struct { float x, y; } point;
+typedef struct { point rim[81], bore[81]; int count; } gear;
 
-    // Front Face (Red)
-    glColor3f(1.0f, 0.2f, 0.2f);
-    glVertex3f(-1.0f, -1.0f,  1.0f);
-    glVertex3f( 1.0f, -1.0f,  1.0f);
-    glVertex3f( 1.0f,  1.0f,  1.0f);
-    glVertex3f(-1.0f,  1.0f,  1.0f);
-
-    // Back Face (Green)
-    glColor3f(0.2f, 1.0f, 0.2f);
-    glVertex3f(-1.0f, -1.0f, -1.0f);
-    glVertex3f(-1.0f,  1.0f, -1.0f);
-    glVertex3f( 1.0f,  1.0f, -1.0f);
-    glVertex3f( 1.0f, -1.0f, -1.0f);
-
-    // Top Face (Blue)
-    glColor3f(0.2f, 0.4f, 1.0f);
-    glVertex3f(-1.0f,  1.0f, -1.0f);
-    glVertex3f(-1.0f,  1.0f,  1.0f);
-    glVertex3f( 1.0f,  1.0f,  1.0f);
-    glVertex3f( 1.0f,  1.0f, -1.0f);
-
-    // Bottom Face (Yellow)
-    glColor3f(1.0f, 1.0f, 0.2f);
-    glVertex3f(-1.0f, -1.0f, -1.0f);
-    glVertex3f( 1.0f, -1.0f, -1.0f);
-    glVertex3f( 1.0f, -1.0f,  1.0f);
-    glVertex3f(-1.0f, -1.0f,  1.0f);
-
-    // Right Face (Magenta)
-    glColor3f(1.0f, 0.2f, 1.0f);
-    glVertex3f( 1.0f, -1.0f, -1.0f);
-    glVertex3f( 1.0f,  1.0f, -1.0f);
-    glVertex3f( 1.0f,  1.0f,  1.0f);
-    glVertex3f( 1.0f, -1.0f,  1.0f);
-
-    // Left Face (Cyan)
-    glColor3f(0.2f, 1.0f, 1.0f);
-    glVertex3f(-1.0f, -1.0f, -1.0f);
-    glVertex3f(-1.0f, -1.0f,  1.0f);
-    glVertex3f(-1.0f,  1.0f,  1.0f);
-    glVertex3f(-1.0f,  1.0f, -1.0f);
-
-    glEnd();
+static void build(gear *g, int teeth, float radius, float hole) {
+    g->count = teeth * 4;
+    for (int i = 0; i < g->count; i++) {
+        float a = i * 6.283185307f / g->count;
+        float c = cosf(a), s = sinf(a);
+        float r = radius + ((i % 4 == 1 || i % 4 == 2) ? .13f : -.13f);
+        g->rim[i] = (point){r*c, r*s};
+        g->bore[i] = (point){hole*c, hole*s};
+    }
+    g->rim[g->count] = g->rim[0];
+    g->bore[g->count] = g->bore[0];
 }
 
-static void draw_pyramid(void) {
-    glBegin(GL_TRIANGLES);
+static void vertex(point p, float z) { glVertex3f(p.x, p.y, z); }
 
-    // Front
-    glColor3f(1.0f, 0.0f, 0.0f);
-    glVertex3f( 0.0f,  1.0f,  0.0f);
-    glColor3f(0.0f, 1.0f, 0.0f);
-    glVertex3f(-1.0f, -1.0f,  1.0f);
-    glColor3f(0.0f, 0.0f, 1.0f);
-    glVertex3f( 1.0f, -1.0f,  1.0f);
-
-    // Right
-    glColor3f(1.0f, 0.0f, 0.0f);
-    glVertex3f( 0.0f,  1.0f,  0.0f);
-    glColor3f(0.0f, 0.0f, 1.0f);
-    glVertex3f( 1.0f, -1.0f,  1.0f);
-    glColor3f(0.0f, 1.0f, 0.0f);
-    glVertex3f( 1.0f, -1.0f, -1.0f);
-
-    // Back
-    glColor3f(1.0f, 0.0f, 0.0f);
-    glVertex3f( 0.0f,  1.0f,  0.0f);
-    glColor3f(0.0f, 1.0f, 0.0f);
-    glVertex3f( 1.0f, -1.0f, -1.0f);
-    glColor3f(0.0f, 0.0f, 1.0f);
-    glVertex3f(-1.0f, -1.0f, -1.0f);
-
-    // Left
-    glColor3f(1.0f, 0.0f, 0.0f);
-    glVertex3f( 0.0f,  1.0f,  0.0f);
-    glColor3f(0.0f, 0.0f, 1.0f);
-    glVertex3f(-1.0f, -1.0f, -1.0f);
-    glColor3f(0.0f, 1.0f, 0.0f);
-    glVertex3f(-1.0f, -1.0f,  1.0f);
-
+static void draw(const gear *g, float x, float y, float angle, float r, float b, float c) {
+    const float z = .21f;
+    glLoadIdentity();
+    glTranslatef(0, 0, -8);
+    glRotatef(23, 1, 0, 0);
+    glRotatef(-13, 0, 1, 0);
+    glTranslatef(x, y, 0);
+    glRotatef(angle, 0, 0, 1);
+    glBegin(GL_QUADS);
+    for (int i = 0; i < g->count; i++) {
+        point a = g->rim[i], d = g->rim[i+1], u = g->bore[i], v = g->bore[i+1];
+        glColor3f(r, b, c);
+        vertex(u,z); vertex(a,z); vertex(d,z); vertex(v,z);
+        glColor3f(.45f*r, .45f*b, .45f*c);
+        vertex(u,-z); vertex(v,-z); vertex(d,-z); vertex(a,-z);
+        float light = (i % 2) ? .66f : .38f;
+        glColor3f(light*r, light*b, light*c);
+        vertex(a,z); vertex(a,-z); vertex(d,-z); vertex(d,z);
+        vertex(u,z); vertex(v,z); vertex(v,-z); vertex(u,-z);
+    }
     glEnd();
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: gears\n");
-        print("KyroOS OpenGL Mesa 3D Spinning Geometry Demo with Real-time Performance HUD.\n");
-        print("Controls: 'q' or Esc to exit.\n");
-        print_flush();
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        print("gears - KyroOS software OpenGL demo. Press Q or Esc to exit.\n");
         return 0;
     }
-
-    print("Starting Mesa OpenGL Demo (Press 'q' or Esc to exit)...\n");
-
-    if (glInitKyroOS() != 0) {
-        print("gears: Failed to initialize OpenGL on KyroOS framebuffer.\n");
+    if (glInitKyroOS()) {
+        print("gears: framebuffer or depth buffer unavailable\n");
         return 1;
     }
-
-    uint32_t width = gfx_get_width();
-    uint32_t height = gfx_get_height();
-
-    glViewport(0, 0, width, height);
-
+    unsigned w = gfx_get_width(), h = gfx_get_height();
+    glViewport(0, 0, w, h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    gluPerspective(45.0, (double)width / (double)height, 0.1, 100.0);
-
+    gluPerspective(46, (double)w / h, .1, 100);
     glMatrixMode(GL_MODELVIEW);
     glEnable(GL_DEPTH_TEST);
-    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
-
-    float angle_x = 0.0f;
-    float angle_y = 0.0f;
-    bool running = true;
-
-    uint64_t last_time = get_ticks();
-    uint32_t fps = 60;
-    uint32_t frame_count = 0;
-    uint64_t fps_timer = last_time;
-
-    gfx_event_t drain_ev;
-    while (gfx_poll_event(&drain_ev)) {}
-
-    while (running) {
-        gfx_event_t ev;
-        memset(&ev, 0, sizeof(ev));
-        while (gfx_poll_event(&ev)) {
-            if (ev.type == GFX_EVENT_KEY_DOWN) {
-                char c = (char)ev.data1;
-                if (c == 'q' || c == 'Q' || c == 27 || ev.data1 == 27 || c == 3) {
-                    running = false;
-                    break;
-                }
+    glClearColor(.035f, .05f, .09f, 1);
+    gear large, small;
+    build(&large, 20, 1.65f, .52f);
+    build(&small, 10, .825f, .29f);
+    uint64_t start = get_ticks(), last = start, sample = start;
+    unsigned frames = 0, fps = 0;
+    gfx_event_t ev;
+    print("gears: software GL ready\n");
+    for (;;) {
+        while (gfx_poll_event(&ev) > 0) {
+            if (ev.type == GFX_EVENT_KEY_DOWN &&
+                (ev.data1 == 'q' || ev.data1 == 'Q' || ev.data1 == 27 || ev.data1 == 3)) {
+                glClear(GL_COLOR_BUFFER_BIT);
+                glSwapBuffers();
+                print("\033[2J\033[Hgears: stopped\n");
+                return 0;
             }
         }
-        if (!running) break;
-
+        uint64_t now = get_ticks();
+        float angle = (float)((now-start) % 600) * .6f;
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-        // Header banner
-        gfx_draw_rect(0, 0, width, 40, 0xFF1C2430);
-        gfx_draw_rect(0, 39, width, 2, 0xFF3080E0); // OpenGL Blue accent line
-        gfx_draw_string(20, 12, "KyroOS Mesa OpenGL 3D Demo", 0xFFFFFFFF, 0);
-        gfx_draw_string(width - 220, 12, "[ Press 'q' or Esc to exit ]", 0xFFAAAAAA, 0);
-
-        // Render Cube on Left
-        glLoadIdentity();
-        glTranslatef(-1.8f, 0.0f, -6.0f);
-        glRotatef(angle_x, 1.0f, 0.0f, 0.0f);
-        glRotatef(angle_y, 0.0f, 1.0f, 0.0f);
-        draw_cube();
-
-        // Render Pyramid on Right
-        glLoadIdentity();
-        glTranslatef(1.8f, 0.0f, -6.0f);
-        glRotatef(angle_y, 0.0f, 1.0f, 0.0f);
-        glRotatef(angle_x, 1.0f, 1.0f, 0.0f);
-        draw_pyramid();
-
-        // Timing & FPS
-        uint64_t cur_time = get_ticks();
-        uint32_t frame_time_ms = (uint32_t)((cur_time - last_time) * 10);
-        if (frame_time_ms == 0) frame_time_ms = 16;
-        last_time = cur_time;
-        frame_count++;
-        if (cur_time - fps_timer >= 100) {
-            fps = frame_count;
-            frame_count = 0;
-            fps_timer = cur_time;
+        draw(&large, -.65f, -.55f, angle, .96f, .23f, .12f);
+        draw(&small, 1.85f, -.55f, -2*angle-9, .22f, .85f, .41f);
+        draw(&small, -.65f, 1.95f, -2*angle+9, .23f, .54f, 1);
+        frames++;
+        if (now - sample >= 100) {
+            fps = frames * 100 / (now - sample);
+            sample = now;
+            frames = 0;
         }
-
-        struct sysinfo_k si;
-        memset(&si, 0, sizeof(si));
-        sysinfo_k(&si);
-
-        gfx_draw_hud("OpenGL Mesa Softpipe", fps, frame_time_ms, si.mem_used_kb, si.mem_total_kb);
-
+        char label[96];
+        snprintf(label, sizeof(label), "KyroOS GL   %u fps   %u ms    Q / Esc to quit", fps, (unsigned)(now-last)*10);
+        gfx_draw_string(14, 12, label, 0xffeff5ff, 0);
         glSwapBuffers();
-
-        angle_x += 2.0f;
-        angle_y += 3.0f;
+        last = now;
+        if (get_ticks() == now) sleep_ms(10);
     }
-
-    glClear(GL_COLOR_BUFFER_BIT);
-    glSwapBuffers();
-    print("\033[2J\033[H");
-    return 0;
 }

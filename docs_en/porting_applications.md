@@ -1,5 +1,7 @@
 # Porting Applications to KyroOS
 
+Before changing upstream code, compare its requirements with the [interface matrix](../abi/posix_matrix.md). Check for Linux-specific syscalls, dynamic loading, shared memory and thread dependencies. Start with a static [native executable](writing_applications.md). Verify environment and file paths under both live accounts. Use [KPM](kpm.md) to distribute a verified binary.
+
 Porting applications to KyroOS involves adapting them to its unique environment, which is significantly different from typical Linux/Unix or Windows systems. KyroOS is an experimental kernel with a limited set of system calls and a custom C library.
 
 ## Understanding the KyroOS Environment

@@ -23,6 +23,7 @@
 #define SOCK_RAW      3
 
 #define SOL_SOCKET    1
+#define SO_TYPE       3
 #define SO_RCVTIMEO   20
 #define SO_SNDTIMEO   21
 
@@ -79,7 +80,8 @@ typedef struct socket {
             uint8_t* recv_buffer;
             size_t recv_buffer_size;
             volatile size_t recv_data_len; // Amount of data currently in buffer
-            volatile size_t recv_read_idx; // Read pointer
+            struct { uint32_t ip; uint16_t port, size; } packets[16];
+            volatile unsigned count;
         } udp_data;
         tcp_tcb_t* tcp_tcb; // For TCP sockets
     } proto_data;
@@ -89,7 +91,7 @@ typedef struct socket {
 
     // For listening server sockets
     struct socket *backlog_queue[16];
-    int backlog_count;
+    int backlog_count, backlog_limit;
 
     // Socket options + datagram source tracking (host-readable IP order)
     uint32_t recv_timeout_ms; // 0 = block forever (SO_RCVTIMEO)

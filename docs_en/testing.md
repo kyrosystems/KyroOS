@@ -1,0 +1,17 @@
+# Reproduce the checks
+
+```sh
+python3 tests/test_abi.py
+python3 tests/test_kpm_repo.py
+python3 tests/run_qemu_tests.py
+python3 tests/console_smoke.py --user user
+python3 tests/console_smoke.py --network
+```
+
+The ABI test regenerates the header and reference, verifies frozen numbers and checks for drift. Boot tests require a complete passing `SELFTEST_SUMMARY`. Select an image explicitly with `--iso file.iso` on QEMU tests. The default is the most recently modified ISO.
+
+The console test logs in through QMP, runs `posixcheck`, exercises script arguments and KPM, compares two rendered frames and exits `gears`. Root loads and unloads both example modules. The user run checks rejection of an unprivileged install. `--network` adds a local HTTP server bound to 127.0.0.1 and downloads through QEMU user networking at 10.0.2.2. No public server is required.
+
+Inspect `build/test/console/std/serial.log`, `gears0.ppm` and `gears1.ppm`. Variants use `-user` and `-uefi` suffixes. Use `--trace` to capture exceptions. `desktop_smoke.py` expects a separate historical desktop configuration.
+
+Network mode checks duplicate-ID rejection before publication, a two-entry import and a corrupt payload. Frame comparison excludes the top 48 rows containing the timing display.

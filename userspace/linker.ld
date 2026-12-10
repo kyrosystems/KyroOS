@@ -1,22 +1,14 @@
 ENTRY(_start)
-
-SECTIONS
-{
-    . = 0x400000;  /* Moved away from NULL page. Rebuild all userspace apps after changing this. */
-
-    .text : {
-        *(.text)
-    }
-
-    .rodata : {
-        *(.rodata)
-    }
-
-    .data : {
-        *(.data)
-    }
-
-    .bss : {
-        *(.bss)
-    }
+PHDRS {
+    text PT_LOAD FLAGS(5);
+    data PT_LOAD FLAGS(6);
+}
+SECTIONS {
+    . = 0x400000;
+    .text : { *(.text .text.*) } :text
+    .rodata : { *(.rodata .rodata.*) } :text
+    . = ALIGN(4096);
+    .data : { *(.data .data.*) } :data
+    .bss : { *(.bss .bss.* COMMON) } :data
+    /DISCARD/ : { *(.eh_frame .eh_frame.* .comment) }
 }

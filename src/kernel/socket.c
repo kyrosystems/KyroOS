@@ -24,23 +24,37 @@ static int sock_should_abort(void) {
     return 0;
 }
 
-static size_t sock_dgram_consume_locked(socket_t *sock, void *buf, size_t len) {
-    size_t avail = sock->proto_data.udp_data.recv_data_len;
-    size_t to_copy = len < avail ? len : avail;
-    memcpy(buf,
-           sock->proto_data.udp_data.recv_buffer
-           + sock->proto_data.udp_data.recv_read_idx,
-           to_copy);
-    sock->proto_data.udp_data.recv_read_idx += to_copy;
-    sock->proto_data.udp_data.recv_data_len -= to_copy;
-    if (sock->proto_data.udp_data.recv_data_len > 0) {
-        memmove(sock->proto_data.udp_data.recv_buffer,
-                sock->proto_data.udp_data.recv_buffer
-                + sock->proto_data.udp_data.recv_read_idx,
-                sock->proto_data.udp_data.recv_data_len);
+// Keep source and payload boundaries even for empty or truncated datagrams.
+static bool enqueue_locked(socket_t *s, const uint8_t *data, size_t len,
+                           uint32_t ip, uint16_t port) {
+    unsigned i = s->proto_data.udp_data.count;
+    size_t used = s->proto_data.udp_data.recv_data_len;
+    if (i == 16 || len > s->proto_data.udp_data.recv_buffer_size - used) {
+        s->rx_dropped_ctr++;
+        return false;
     }
-    sock->proto_data.udp_data.recv_read_idx = 0;
-    return to_copy;
+    s->proto_data.udp_data.packets[i].ip = ip;
+    s->proto_data.udp_data.packets[i].port = port;
+    s->proto_data.udp_data.packets[i].size = len;
+    memcpy(s->proto_data.udp_data.recv_buffer + used, data, len);
+    s->proto_data.udp_data.recv_data_len += len;
+    s->proto_data.udp_data.count++;
+    return true;
+}
+
+static size_t sock_dgram_consume_locked(socket_t *s, void *buf, size_t len) {
+    size_t size = s->proto_data.udp_data.packets[0].size;
+    s->recv_src_ip = s->proto_data.udp_data.packets[0].ip;
+    s->recv_src_port = s->proto_data.udp_data.packets[0].port;
+    if (len > size) len = size;
+    uint8_t *data = s->proto_data.udp_data.recv_buffer;
+    memcpy(buf, data, len);
+    s->proto_data.udp_data.recv_data_len -= size;
+    memmove(data, data + size, s->proto_data.udp_data.recv_data_len);
+    unsigned n = --s->proto_data.udp_data.count;
+    memmove(s->proto_data.udp_data.packets, s->proto_data.udp_data.packets + 1,
+            n * sizeof(s->proto_data.udp_data.packets[0]));
+    return len;
 }
 
 /* Full network service tick from blocking receive paths: drain NIC RX
@@ -72,25 +86,15 @@ void sock_udp_receive_packet_handler(net_dev_t *net_dev, const ipv4_header_t *ip
     while (sock) {
         if (sock->protocol == IPPROTO_UDP &&
             sock->local_addr.sin_port == udp_hdr->dest_port) {
-            size_t data_len = sock->proto_data.udp_data.recv_data_len;
-            size_t buf_size = sock->proto_data.udp_data.recv_buffer_size;
-            size_t space = (buf_size > data_len) ? (buf_size - data_len) : 0;
-            if (len > space) {
-                sock->rx_dropped_ctr++;
+            uint32_t ip = __builtin_bswap32(ip_hdr->src_ip);
+            if (sock->state == SOCK_STATE_CONNECTED &&
+                (sock->remote_addr.sin_addr != ip || sock->remote_addr.sin_port != udp_hdr->src_port)) {
                 spinlock_release_irqrestore(&sock_lock, iflags);
-                klog(LOG_WARN, "SOCKET: UDP recv buffer overflow, dropping.");
                 return;
             }
-            /* Record datagram source for recvfrom() */
-            if (ip_hdr)
-                sock->recv_src_ip = __builtin_bswap32(ip_hdr->src_ip);
-            sock->recv_src_port = __builtin_bswap16(udp_hdr->src_port);
-            if (len > 0) {
-                memcpy(sock->proto_data.udp_data.recv_buffer + data_len, data, len);
-                sock->proto_data.udp_data.recv_data_len = data_len + len;
-            }
+            if (enqueue_locked(sock, data, len, ip, __builtin_bswap16(udp_hdr->src_port)))
+                waitqueue_wakeup_all(&sock->waiting_threads);
             spinlock_release_irqrestore(&sock_lock, iflags);
-            waitqueue_wakeup_all(&sock->waiting_threads);
             return;
         }
         sock = sock->next;
@@ -106,20 +110,8 @@ void sock_raw_icmp_receive(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
     socket_t *sock = active_sockets;
     while (sock) {
         if (sock->type == SOCK_RAW && sock->protocol == IPPROTO_ICMP) {
-            size_t data_len = sock->proto_data.udp_data.recv_data_len;
-            size_t buf_size = sock->proto_data.udp_data.recv_buffer_size;
-            size_t space = (buf_size > data_len) ? (buf_size - data_len) : 0;
-            if (len > space) {
-                sock = sock->next;
-                continue;
-            }
-            sock->recv_src_ip = __builtin_bswap32(ip_hdr ? ip_hdr->src_ip : 0);
-            sock->recv_src_port = 0;
-            if (len > 0) {
-                memcpy(sock->proto_data.udp_data.recv_buffer + data_len, data, len);
-                sock->proto_data.udp_data.recv_data_len = data_len + len;
-            }
-            waitqueue_wakeup_all(&sock->waiting_threads);
+            if (enqueue_locked(sock, data, len, __builtin_bswap32(ip_hdr->src_ip), 0))
+                waitqueue_wakeup_all(&sock->waiting_threads);
         }
         sock = sock->next;
     }
@@ -135,7 +127,9 @@ void sock_handle_incoming_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr
             if (payload_size < sizeof(udp_header_t)) return;
             udp_header_t  *udp_hdr  = (udp_header_t *)payload;
             const uint8_t *udp_data = payload + sizeof(udp_header_t);
-            size_t         udp_len  = payload_size - sizeof(udp_header_t);
+            size_t wire_size = __builtin_bswap16(udp_hdr->length);
+            if (wire_size < sizeof(*udp_hdr) || wire_size > payload_size) return;
+            size_t udp_len = wire_size - sizeof(*udp_hdr);
             sock_udp_receive_packet_handler(net_dev, ip_hdr, udp_hdr, udp_data, udp_len);
             break;
         }
@@ -179,7 +173,7 @@ socket_t *sock_create(int domain, int type, int protocol) {
             (uint8_t *)kmalloc(sock->proto_data.udp_data.recv_buffer_size);
         if (!sock->proto_data.udp_data.recv_buffer) { kfree(sock); return NULL; }
         sock->proto_data.udp_data.recv_data_len = 0;
-        sock->proto_data.udp_data.recv_read_idx = 0;
+        sock->proto_data.udp_data.count = 0;
     } else if (is_tcp) {
         sock->proto_data.tcp_tcb = tcp_create_tcb();
         if (!sock->proto_data.tcp_tcb) { kfree(sock); return NULL; }
@@ -196,32 +190,30 @@ socket_t *sock_create(int domain, int type, int protocol) {
 
 /* ── sock_bind ───────────────────────────────────────────────────────────── */
 int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
-    if (!sock || !addr) return -1;
-
-    if (sock->protocol == IPPROTO_UDP) {
-        uint64_t iflags = spinlock_acquire_irqsave(&sock_lock);
-        socket_t *s = active_sockets;
-        while (s) {
-            if (s != sock && s->protocol == IPPROTO_UDP &&
-                s->local_addr.sin_port == addr->sin_port) {
-                spinlock_release_irqrestore(&sock_lock, iflags);
-                klog(LOG_ERROR, "SOCKET: Port already in use.");
-                return -1;
-            }
-            s = s->next;
+    if (!sock || !addr || addr->sin_family != AF_INET || sock->state != SOCK_STATE_CREATED)
+        return -EINVAL;
+    uint64_t flags = spinlock_acquire_irqsave(&sock_lock);
+    sockaddr_in_t local = *addr;
+    for (unsigned i = 0; i < 16384; i++) {
+        if (!addr->sin_port) local.sin_port = __builtin_bswap16(49152 + i);
+        socket_t *other = active_sockets;
+        while (other && (other == sock || other->protocol != sock->protocol ||
+               other->local_addr.sin_port != local.sin_port)) other = other->next;
+        if (!other) {
+            sock->local_addr = local;
+            sock->state = SOCK_STATE_BOUND;
+            spinlock_release_irqrestore(&sock_lock, flags);
+            return 0;
         }
-        memcpy(&sock->local_addr, addr, sizeof(sockaddr_in_t));
-        sock->state = SOCK_STATE_BOUND;
-        spinlock_release_irqrestore(&sock_lock, iflags);
-        udp_register_handler(__builtin_bswap16(addr->sin_port),
-                             sock_udp_receive_packet_handler);
-        klog(LOG_INFO, "SOCKET: UDP bound to port %d.", __builtin_bswap16(addr->sin_port));
-        return 0;
+        if (addr->sin_port) break;
     }
-    /* TCP / RAW bind */
-    memcpy(&sock->local_addr, addr, sizeof(sockaddr_in_t));
-    sock->state = SOCK_STATE_BOUND;
-    return 0;
+    spinlock_release_irqrestore(&sock_lock, flags);
+    return -EADDRINUSE;
+}
+
+static int autobind(socket_t *sock) {
+    sockaddr_in_t local = {.sin_family = AF_INET};
+    return sock->state == SOCK_STATE_CREATED ? sock_bind(sock, &local) : 0;
 }
 
 /* ── sock_connect ────────────────────────────────────────────────────────── */
@@ -229,16 +221,23 @@ int sock_connect(socket_t *sock, const sockaddr_in_t *addr) {
     if (!sock || !addr) return -1;
 
     if (sock->protocol == IPPROTO_UDP) {
+        int rc = autobind(sock);
+        if (rc) return rc;
         memcpy(&sock->remote_addr, addr, sizeof(sockaddr_in_t));
         sock->state = SOCK_STATE_CONNECTED;
         return 0;
     }
     if (sock->protocol == IPPROTO_TCP) {
         tcp_tcb_t *tcb = sock->proto_data.tcp_tcb;
+        if (!tcb || sock->state == SOCK_STATE_LISTENING || sock->state == SOCK_STATE_CONNECTED)
+            return -EINVAL;
         int ret = tcp_connect_tcb(tcb, addr->sin_addr, __builtin_bswap16(addr->sin_port));
         if (ret == 0) {
             memcpy(&sock->remote_addr, addr, sizeof(sockaddr_in_t));
             sock->state = SOCK_STATE_CONNECTED;
+            sock->local_addr.sin_family = AF_INET;
+            sock->local_addr.sin_port = __builtin_bswap16(tcb->local_port);
+            sock->local_addr.sin_addr = tcb->local_ip;
             klog(LOG_INFO, "SOCKET: TCP connected.");
         } else {
             klog(LOG_ERROR, "SOCKET: TCP connect failed.");
@@ -257,13 +256,7 @@ int sock_send(socket_t *sock, const void *buf, size_t len, int flags) {
     (void)flags;
 
     if (sock->protocol == IPPROTO_UDP) {
-        if (sock->state != SOCK_STATE_CONNECTED) return -1;
-        if (!network_devices) return -1;
-        udp_send_packet(sock->remote_addr.sin_addr,
-                        sock->local_addr.sin_port,
-                        sock->remote_addr.sin_port,
-                        (const uint8_t *)buf, len);
-        return (int)len;
+        return sock_sendto(sock, buf, len, flags, NULL);
     }
     if (sock->protocol == IPPROTO_TCP) {
         return tcp_send_tcb(sock->proto_data.tcp_tcb, buf, len);
@@ -276,31 +269,8 @@ int sock_recv(socket_t *sock, void *buf, size_t len, int flags) {
     if (!sock || !buf || len == 0) return -1;
     (void)flags;
 
-    if (sock->protocol == IPPROTO_UDP) {
-        for (;;) {
-            if (sock->state == SOCK_STATE_CLOSED) return -EBADF;
-            if (sock_should_abort()) return -EINTR;
-            uint64_t iflags = spinlock_acquire_irqsave(&sock_lock);
-            if (sock->proto_data.udp_data.recv_data_len != 0) {
-                size_t to_copy = sock_dgram_consume_locked(sock, buf, len);
-                spinlock_release_irqrestore(&sock_lock, iflags);
-                return (int)to_copy;
-            }
-            spinlock_release_irqrestore(&sock_lock, iflags);
-
-            sockets_poll_nics();
-            if (sock_should_abort()) return -EINTR;
-            if (sock->proto_data.udp_data.recv_data_len != 0) continue;
-
-            waitqueue_add(&sock->waiting_threads, get_current_thread());
-            if (sock->proto_data.udp_data.recv_data_len != 0 || sock_should_abort()) {
-                get_current_thread()->state = THREAD_READY;
-                continue;
-            }
-            get_current_thread()->state = THREAD_BLOCKED;
-            schedule();
-        }
-    }
+    if (sock->protocol == IPPROTO_UDP || sock->type == SOCK_RAW)
+        return sock_recvfrom(sock, buf, len, flags, NULL, NULL);
     if (sock->protocol == IPPROTO_TCP) {
         return tcp_recv_tcb(sock->proto_data.tcp_tcb, buf, len);
     }
@@ -318,9 +288,12 @@ int sock_sendto(socket_t *sock, const void *buf, size_t len, int flags,
         uint16_t dport = dest_addr ? dest_addr->sin_port : sock->remote_addr.sin_port;
         if (dest == 0) return -EDESTADDRREQ;
         if (!network_devices) return -ENETDOWN;
+        if (len > 1472) return -EMSGSIZE;
+        int rc = autobind(sock);
+        if (rc) return rc;
         udp_send_packet(dest,
-                        sock->local_addr.sin_port,
-                        dport,
+                        __builtin_bswap16(sock->local_addr.sin_port),
+                        __builtin_bswap16(dport),
                         (const uint8_t *)buf, len);
         return (int)len;
     }
@@ -347,12 +320,12 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
     if (sock->type == SOCK_RAW || sock->protocol == IPPROTO_UDP) {
         uint64_t deadline_ticks = 0;
         if (sock->recv_timeout_ms)
-            deadline_ticks = timer_get_ticks() + sock->recv_timeout_ms / 10;
+            deadline_ticks = timer_get_ticks() + ((uint64_t)sock->recv_timeout_ms + 9) / 10;
         for (;;) {
             if (sock->state == SOCK_STATE_CLOSED) return -EBADF;
             if (sock_should_abort()) return -EINTR;
             uint64_t iflags = spinlock_acquire_irqsave(&sock_lock);
-            if (sock->proto_data.udp_data.recv_data_len != 0) {
+            if (sock->proto_data.udp_data.count != 0) {
                 size_t to_copy = sock_dgram_consume_locked(sock, buf, len);
                 uint32_t src_ip = sock->recv_src_ip;
                 uint16_t src_port = sock->recv_src_port;
@@ -371,7 +344,7 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
 
             sockets_poll_nics(); /* deliver pending packets before waiting */
             if (sock_should_abort()) return -EINTR;
-            if (sock->proto_data.udp_data.recv_data_len != 0) continue;
+            if (sock->proto_data.udp_data.count != 0) continue;
 
             if (deadline_ticks) {
                 /* With a timeout we cannot block permanently: a blocked
@@ -385,7 +358,7 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
             } else {
                 /* No timeout: proper block until packet/shutdown wake */
                 waitqueue_add(&sock->waiting_threads, get_current_thread());
-                if (sock->proto_data.udp_data.recv_data_len != 0 || sock_should_abort()) {
+                if (sock->proto_data.udp_data.count != 0 || sock_should_abort()) {
                     get_current_thread()->state = THREAD_READY;
                     continue;
                 }
@@ -402,8 +375,11 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
 int sock_shutdown(socket_t *sock, int how) {
     if (!sock) return -EBADF;
     if (how != 0 && how != 1 && how != 2) return -EINVAL;
-    if (sock->protocol == IPPROTO_TCP && sock->proto_data.tcp_tcb)
+    if (sock->state != SOCK_STATE_CONNECTED) return -ENOTCONN;
+    if (sock->protocol == IPPROTO_TCP && sock->proto_data.tcp_tcb) {
         tcp_close_tcb(sock->proto_data.tcp_tcb);
+        sock->proto_data.tcp_tcb = NULL;
+    }
     sock->state = SOCK_STATE_CLOSED;
     waitqueue_wakeup_all(&sock->waiting_threads);
     return 0;
@@ -424,7 +400,8 @@ int sock_setsockopt(socket_t *sock, int level, int optname,
     if (level != SOL_SOCKET) return -ENOPROTOOPT;
     if (optlen < sizeof(struct timeval) || !optval) return -EINVAL;
     const struct timeval *tv = (const struct timeval *)optval;
-    uint32_t ms = (uint32_t)tv->tv_sec * 1000 + (uint32_t)tv->tv_usec / 1000;
+    uint64_t ms = (uint64_t)tv->tv_sec * 1000 + ((uint64_t)tv->tv_usec + 999) / 1000;
+    if (tv->tv_usec >= 1000000 || ms > UINT32_MAX) return -EINVAL;
     switch (optname) {
         case SO_RCVTIMEO: sock->recv_timeout_ms = ms; return 0;
         case SO_SNDTIMEO: sock->snd_timeout_ms = ms; return 0;
@@ -435,9 +412,9 @@ int sock_setsockopt(socket_t *sock, int level, int optname,
 /* ── sock_listen / sock_accept (TCP server) ─────────────────────────────── */
 int sock_listen(socket_t *sock, int backlog) {
     if (!sock || sock->protocol != IPPROTO_TCP) return -1;
-    (void)backlog;
+    if (sock->state != SOCK_STATE_BOUND && sock->state != SOCK_STATE_LISTENING) return -EINVAL;
+    sock->backlog_limit = backlog < 1 ? 1 : backlog > 16 ? 16 : backlog;
     sock->state = SOCK_STATE_LISTENING;
-    sock->backlog_count = 0;
     klog(LOG_INFO, "SOCKET: TCP listening on port %d.", __builtin_bswap16(sock->local_addr.sin_port));
     return 0;
 }

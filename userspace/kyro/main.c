@@ -145,11 +145,11 @@ static int execute_statement(char *stmt) {
     args[argc] = NULL;
     if (argc == 0) return 0;
 
-    int pid = execve(args[0], args, NULL);
+    int pid = kyro_spawn(args[0], args, NULL);
     if (pid < 0) {
         char bin_path[128];
         snprintf(bin_path, sizeof(bin_path), "/bin/%s", args[0]);
-        pid = execve(bin_path, args, NULL);
+        pid = kyro_spawn(bin_path, args, NULL);
     }
 
     if (pid < 0) {

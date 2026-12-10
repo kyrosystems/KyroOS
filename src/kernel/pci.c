@@ -37,6 +37,12 @@ void pci_config_write_dword(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off
     outl(0xCFC, data);
 }
 
+// Synchronous enumeration for loadable drivers. No callback survives unload.
+void pci_visit_devices(void (*visit)(const pci_device_t *)) {
+    if (!visit) return;
+    for (pci_device_node_t *n = pci_devices; n; n = n->next) visit(&n->device);
+}
+
 void pci_register_driver(pci_driver_t *driver) {
     driver->next = drivers_list;
     drivers_list = driver;

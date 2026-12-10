@@ -27,6 +27,8 @@ float sinf(float x) {
     // Wrap to [-PI, PI]
     while (x > (float)PI) x -= (float)(2.0 * PI);
     while (x < (float)-PI) x += (float)(2.0 * PI);
+    if (x > (float)PI / 2) x = (float)PI - x;
+    if (x < -(float)PI / 2) x = -(float)PI - x;
     float x2 = x * x;
     return x * (1.0f - x2 * (1.0f / 6.0f - x2 * (1.0f / 120.0f - x2 / 5040.0f)));
 }

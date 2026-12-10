@@ -1,5 +1,7 @@
 # 5. Memory Management
 
+Trace copy-on-write in [vmm.c](../src/kernel/vmm.c). A write after `fork` must leave the parent contents unchanged. Private anonymous mappings support protection changes. File-backed and shared mappings are incomplete. Check the [guest regressions](../userspace/posixcheck/main.c) and inspect RX/RW segment boundaries with `readelf -lW build/isodir/bin/sh`.
+
 Memory management in KyroOS is built upon a two-tier model, standard for modern operating systems: the Physical Memory Manager (PMM) manages the actual RAM resources, and the Virtual Memory Manager (VMM) provides isolated address spaces for each process.
 
 ## 5.1. Physical Memory (PMM)

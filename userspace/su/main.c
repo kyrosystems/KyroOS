@@ -62,7 +62,7 @@ int main(int argc, char *argv[]) {
     setuid(target_uid);
 
     char *sh_argv[] = {"/bin/sh", NULL};
-    int pid = execve("/bin/sh", sh_argv, NULL);
+    int pid = kyro_spawn("/bin/sh", sh_argv, NULL);
     if (pid >= 0) {
         int status = 0;
         waitpid(pid, &status, 0);

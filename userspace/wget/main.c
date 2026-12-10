@@ -115,11 +115,13 @@ static void default_filename(const char *path, char *out, size_t outsz) {
 int main(int argc, char **argv) {
     const char *url_str    = NULL;
     const char *out_file   = NULL;
-    bool        verbose    = false;
+    bool        verbose    = false, bounded = false;
     int         max_redirect = 5;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
+        if (!strcmp(argv[i],"--bounded")) {
+            bounded = true;
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
             verbose = true;
         } else if ((strcmp(argv[i], "-O") == 0 || strcmp(argv[i], "--output-document") == 0) && i+1 < argc) {
             out_file = argv[++i];
@@ -307,7 +309,13 @@ redirect:;
         char cls[16]; snprintf(cls, sizeof(cls), "%u", content_length); print("wget: Content-Length: "); print(cls); print("\n");
     }
 
-    int file_fd = open(out_file, O_CREAT | O_TRUNC | O_WRONLY);
+    const uint32_t limit = bounded ? 8u*1024*1024 : UINT32_MAX;
+    if (has_cl && content_length > limit) {
+        if (tls) tls_destroy_session(tls);
+        close(sockfd);
+        return 1;
+    }
+    int file_fd = open(out_file, O_CREAT | (bounded ? O_EXCL : O_TRUNC) | O_WRONLY);
     if (file_fd < 0) {
         print("wget: Cannot create file: "); print(out_file); print("\n");
         if (tls) tls_destroy_session(tls);
@@ -317,7 +325,7 @@ redirect:;
     // Write any preread body data to file
     uint32_t downloaded = 0;
     if (body_preread > 0) {
-        write(file_fd, body_ptr, body_preread);
+        if (write(file_fd, body_ptr, body_preread) != body_preread) goto fail;
         downloaded += body_preread;
     }
 
@@ -326,11 +334,13 @@ redirect:;
     while (1) {
         if (has_cl && downloaded >= content_length) break;
         int n = wget_read(sockfd, tls, dl_buf, sizeof(dl_buf));
-        if (n <= 0) break;
-        write(file_fd, dl_buf, n);
+        if (n < 0) goto fail;
+        if (!n) break;
+        if ((uint32_t)n > limit-downloaded || write(file_fd,dl_buf,n) != n) goto fail;
         downloaded += n;
     }
 
+    if (has_cl && downloaded != content_length) goto fail;
     close(file_fd);
     if (tls) tls_destroy_session(tls);
     close(sockfd);
@@ -338,4 +348,11 @@ redirect:;
     print("wget: Saved '"); print(out_file); print("' (");
     char sz[24]; snprintf(sz, sizeof(sz), "%u bytes)\n", downloaded); print(sz);
     return 0;
+fail:
+    close(file_fd);
+    if (tls) tls_destroy_session(tls);
+    close(sockfd);
+    if (bounded) unlink(out_file);
+    print("wget: interrupted or oversized download\n");
+    return 1;
 }

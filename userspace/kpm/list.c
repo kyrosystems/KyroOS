@@ -1,25 +1,81 @@
 #include <kpm.h>
-#include <kyroolib.h>
 
-int pkg_list() {
-    int fd = open(PKG_DB_PATH, O_RDONLY);
-    if (fd < 0) {
-        print("No packages installed.\n");
-        return 0;
-    }
+bool valid_id(const char *s) {
+    if (!s || !*s || *s == '.' || *s == '-' || strlen(s) > 48 || strstr(s,"..")) return false;
+    for (; *s; s++)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+              (*s >= '0' && *s <= '9') || strchr("._-",*s))) return false;
+    return true;
+}
 
-    print("--- INSTALLED PACKAGES ---\n");
-    
-    char buf[1024];
-    int n;
-    while ((n = read(fd, buf, 1023)) > 0) {
-        buf[n] = '\0';
-        // This simple print assumes entries are newline-terminated
-        // and doesn't handle partial lines between reads.
-        // For a minimal implementation, this is acceptable.
-        print(buf);
+int parse_manifest(char *s, package_t *p) {
+    const char *keys[] = {"id","version","type","source","sha256"};
+    char *fields[] = {p->id,p->version,p->type,p->source,p->hash};
+    const size_t caps[] = {sizeof(p->id),sizeof(p->version),sizeof(p->type),sizeof(p->source),sizeof(p->hash)};
+    unsigned mask = 0;
+    while (*s) {
+        char *line = s;
+        while (*s && *s != '\n' && *s != '\r') s++;
+        if (*s) *s++ = 0;
+        if (!*line || *line == '#') continue;
+        char *v = strchr(line,'=');
+        if (!v) return 1;
+        *v++ = 0;
+        int i = 0;
+        while (i < 5 && strcmp(line,keys[i])) i++;
+        if (i == 5 || (mask & (1u<<i)) || !*v || strlen(v) >= caps[i]) return 1;
+        for (char *q = v; *q; q++) if (*q < 33 || *q > 126) return 1;
+        strcpy(fields[i],v);
+        mask |= 1u<<i;
     }
-    
-    close(fd);
+    if (mask != 31 || !valid_id(p->id) || !valid_id(p->version) ||
+        (strcmp(p->type,"bin") && strcmp(p->type,"module")) || strlen(p->hash) != 64) return 1;
+    for (int i = 0; i < 64; i++) if (!strchr("0123456789abcdef",p->hash[i])) return 1;
+    if (p->source[0] == '/') return strstr(p->source,"..") != NULL;
+    const char *host = !strncmp(p->source,"http://",7) ? p->source+7 :
+                       !strncmp(p->source,"https://",8) ? p->source+8 : NULL;
+    return !host || !*host || *host == '/' || *host == ':' || strchr(host,'@');
+}
+
+int read_package(const char *path, package_t *p) {
+    uint8_t *raw;
+    int n = load_file(path,MAX_MANIFEST,&raw);
+    if (n < 0) return 1;
+    int rc = strlen((char *)raw) != (size_t)n || parse_manifest((char *)raw,p);
+    free(raw);
+    return rc;
+}
+
+int lookup_package(const char *base, const char *id, package_t *p) {
+    char path[96];
+    if (!valid_id(id)) return 1;
+    snprintf(path,sizeof(path),"%s%s.kpm",base,id);
+    if (read_package(path,p) || strcmp(p->id,id)) {
+        printf("kpm: no valid manifest for %s in %s\n",id,base);
+        return 1;
+    }
     return 0;
+}
+
+void destination(const package_t *p, char *out) {
+    snprintf(out,96,!strcmp(p->type,"bin") ? "/usr/local/bin/%s" : "/lib/modules/%s.ko",p->id);
+}
+
+int list(const char *base, const char *query) {
+    int fd = open(base,O_RDONLY);
+    if (fd < 0) return 1;
+    struct dirent e;
+    int i = 0, rc, count = 0;
+    while ((rc = readdir(fd,i++,&e)) > 0) {
+        size_t n = strlen(e.name);
+        if (n <= 4 || strcmp(e.name+n-4,".kpm")) continue;
+        e.name[n-4] = 0;
+        package_t p;
+        if ((*query && !strstr(e.name,query)) || lookup_package(base,e.name,&p)) continue;
+        printf("%s %s [%s]\n",p.id,p.version,p.type);
+        count++;
+    }
+    close(fd);
+    printf("kpm: %d package(s)\n",count);
+    return rc < 0;
 }

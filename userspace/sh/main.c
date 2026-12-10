@@ -1,4 +1,5 @@
 #include "kyroolib.h"
+#include <shell_test.h>
 
 #define MAX_LINE 512
 #define MAX_ARGS 32
@@ -409,82 +410,144 @@ static void read_line(char *buf, int max_len) {
     buf[len] = '\0';
 }
 
-static int parse_args(char *line, char *argv[], char **redir_in, char **redir_out, int *append_out) {
-    int argc = 0;
-    char *p = line;
-    char pending_op = '\0';
-    *redir_in = NULL;
-    *redir_out = NULL;
-    *append_out = 0;
+#define DEFAULT_PATH "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+static struct { char key[40], value[MAX_LINE]; bool exported; } vars[48] = {{"PATH", DEFAULT_PATH, true}};
+static int nvars = 1, last_status, nargs;
+static char **args;
 
-    while ((*p || pending_op) && argc < MAX_ARGS - 1) {
-        if (!pending_op) {
-            while (*p == ' ' || *p == '\t') p++;
-            if (*p == '\0') break;
-        }
+static int namechar(char c, bool digit) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           c == '_' || (digit && c >= '0' && c <= '9');
+}
 
-        char op = pending_op;
-        if (op) {
-            pending_op = '\0';
-        } else if (*p == '>' || *p == '<') {
-            op = *p++;
-        }
+static int assign(const char *s, bool exported) {
+    size_t n = 0;
+    while (namechar(s[n], n != 0)) n++;
+    if (!n || s[n] != '=' || n >= sizeof(vars[0].key) || strlen(s+n+1) >= MAX_LINE) return 2;
+    int i = 0;
+    while (i < nvars && (strlen(vars[i].key) != n || strncmp(vars[i].key,s,n))) i++;
+    if (i == 48) return 2;
+    if (i == nvars) { vars[i].exported = false; nvars++; }
+    if (exported) vars[i].exported = true;
+    memcpy(vars[i].key,s,n);
+    vars[i].key[n] = 0;
+    strcpy(vars[i].value,s+n+1);
+    return 0;
+}
 
-        // Check for redirection
-        if (op == '>') {
-            if (*p == '>') {
-                *append_out = 1;
-                p++;
-            } else {
-                *append_out = 0;
-            }
-            while (*p == ' ' || *p == '\t') p++;
-            char *start = p;
-            while (*p && *p != ' ' && *p != '\t' && *p != '<' && *p != '>') p++;
-            if (*p == '<' || *p == '>') {
-                pending_op = *p;
-                *p++ = '\0';
-            } else if (*p) {
-                *p++ = '\0';
-            }
-            if (*start == '\0') {
-                print("sh: syntax error near unexpected token '>'\n");
-                print_flush();
-                return -1;
-            }
-            *redir_out = start;
-            continue;
-        } else if (op == '<') {
-            while (*p == ' ' || *p == '\t') p++;
-            char *start = p;
-            while (*p && *p != ' ' && *p != '\t' && *p != '<' && *p != '>') p++;
-            if (*p == '<' || *p == '>') {
-                pending_op = *p;
-                *p++ = '\0';
-            } else if (*p) {
-                *p++ = '\0';
-            }
-            if (*start == '\0') {
-                print("sh: syntax error near unexpected token '<'\n");
-                print_flush();
-                return -1;
-            }
-            *redir_in = start;
-            continue;
-        }
-
-        char *start = p;
-        while (*p && *p != ' ' && *p != '\t' && *p != '>' && *p != '<') p++;
-        if (*p == '>' || *p == '<') {
-            pending_op = *p;
-            *p++ = '\0';
-        } else if (*p) {
-            *p++ = '\0';
-        }
-        argv[argc++] = start;
+static const char *lookup(const char *key) {
+    static char num[24];
+    if (!strcmp(key,"?") || !strcmp(key,"#") || !strcmp(key,"$")) {
+        int value = *key == '?' ? last_status : *key == '#' ? (nargs ? nargs-1 : 0) : (int)getpid();
+        snprintf(num,sizeof(num),"%d",value);
+        return num;
     }
+    if (key[0] >= '0' && key[0] <= '9' && !key[1])
+        return key[0]-'0' < nargs ? args[key[0]-'0'] : "";
+    for (int i = 0; i < nvars; i++) if (!strcmp(vars[i].key,key)) return vars[i].value;
+    return "";
+}
+
+static int spawn_path(char **argv) {
+    static char storage[32][256];
+    char *env[33] = {0};
+    int count = 0;
+    for (int i = 0; i < nvars; i++) {
+        if (!vars[i].exported) continue;
+        if (count == 32 || strlen(vars[i].key)+strlen(vars[i].value)+2 > sizeof(storage[0])) {
+            print("sh: environment too large\n");
+            return -1;
+        }
+        snprintf(storage[count],sizeof(storage[0]),"%s=%s",vars[i].key,vars[i].value);
+        env[count] = storage[count];
+        count++;
+    }
+    if (strchr(argv[0], '/')) return kyro_spawn(argv[0], argv, env);
+    const char *p = lookup("PATH");
+    while (*p) {
+        const char *end = strchr(p, ':');
+        size_t n = end ? (size_t)(end-p) : strlen(p);
+        char path[256];
+        if (n && n + strlen(argv[0]) + 2 <= sizeof(path)) {
+            memcpy(path,p,n);
+            path[n] = '/';
+            strcpy(path+n+1,argv[0]);
+            if (access(path,X_OK) == 0) {
+                int pid = kyro_spawn(path, argv, env);
+                if (pid >= 0) return pid;
+            }
+        }
+        if (!end) break;
+        p = end+1;
+    }
+    return -1;
+}
+
+// Parse expansions into separate storage so values never become shell operators.
+static int parse_args(char *line, char **argv, char **in, char **out, int *append, char *words) {
+    int argc = 0, op = 0;
+    size_t used = 0;
+    *in = *out = NULL;
+    *append = 0;
+    const char *p = line;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#') break;
+        if (*p == '<' || *p == '>') {
+            if (op) goto syntax;
+            op = *p++;
+            if (op == '>') { *append = *p == '>'; if (*append) p++; }
+            continue;
+        }
+        char quote = 0;
+        char *start = words + used;
+        while (*p) {
+            char c = *p;
+            if (!quote && (c == ' ' || c == '\t' || c == '<' || c == '>')) break;
+            p++;
+            if (c == quote) { quote = 0; continue; }
+            if (!quote && (c == '\'' || c == '"')) { quote = c; continue; }
+            if (c == '\\' && quote != '\'') {
+                if (!*p) goto syntax;
+                c = *p++;
+            } else if (c == '$' && quote != '\'' && *p) {
+                bool braces = *p == '{';
+                if (braces) p++;
+                const char *k = p;
+                if (*p && strchr("?#$0123456789",*p)) p++;
+                else while (namechar(*p,true)) p++;
+                size_t len = p-k;
+                if (braces && *p++ != '}') goto syntax;
+                if (len >= 40 || (!len && braces)) goto syntax;
+                if (len) {
+                    char key[40];
+                    memcpy(key,k,len); key[len] = 0;
+                    const char *v = lookup(key);
+                    if (used + strlen(v) >= MAX_LINE) goto syntax;
+                    strcpy(words+used,v);
+                    used += strlen(v);
+                    continue;
+                }
+            }
+            if (used+1 >= MAX_LINE) goto syntax;
+            words[used++] = c;
+        }
+        if (quote || used >= MAX_LINE) goto syntax;
+        words[used++] = 0;
+        if (op == '<') *in = start;
+        else if (op == '>') *out = start;
+        else {
+            if (argc >= MAX_ARGS-1) goto syntax;
+            argv[argc++] = start;
+        }
+        op = 0;
+    }
+    if (op) goto syntax;
     argv[argc] = NULL;
     return argc;
+syntax:
+    print("sh: syntax error or command too long\n");
+    return -1;
 }
 
 static void get_username(uint32_t uid, char *out, size_t out_len) {
@@ -526,6 +589,7 @@ static void get_username(uint32_t uid, char *out, size_t out_len) {
 
 static int run_command_line(char *line);
 static int source_depth = 0;
+static int run_file(const char *path);
 
 static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redir_out, int append_out, int *async_pid_out) {
     if (async_pid_out) *async_pid_out = -1;
@@ -533,7 +597,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
 
     // Builtin exit handles directly before setting up redirections
     if (strcmp(argv[0], "exit") == 0) {
-        int code = (argc > 1) ? atoi(argv[1]) : 0;
+        int code = (argc > 1) ? atoi(argv[1]) : last_status;
         exit(code);
     }
 
@@ -584,42 +648,22 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
     int ret = 0;
     bool handled = true;
 
-    if (strcmp(argv[0], "source") == 0 || strcmp(argv[0], ".") == 0) {
-        if (argc < 2) {
-            print("sh: source: filename argument required\n");
-            print_flush();
-            ret = 1;
-        } else if (source_depth >= 8) {
-            print("sh: source: recursion depth limit exceeded\n");
-            print_flush();
-            ret = 1;
-        } else {
-            int sfd = open(argv[1], O_RDONLY);
-            if (sfd < 0) {
-                printf("sh: source: cannot open '%s'\n", argv[1]);
-                print_flush();
-                ret = 1;
-            } else {
-                char sbuf[4096];
-                int n = read(sfd, sbuf, sizeof(sbuf) - 1);
-                close(sfd);
-                if (n > 0) {
-                    sbuf[n] = '\0';
-                    source_depth++;
-                    char *sline = sbuf;
-                    while (sline && *sline) {
-                        char *nl = strchr(sline, '\n');
-                        if (nl) *nl = '\0';
-                        while (*sline == ' ' || *sline == '\t') sline++;
-                        if (*sline && *sline != '#') {
-                            ret = run_command_line(sline);
-                        }
-                        sline = nl ? nl + 1 : NULL;
-                    }
-                    source_depth--;
-                }
-            }
-        }
+    if (!strcmp(argv[0],"[")) {
+        ret = argc < 2 || strcmp(argv[argc-1],"]") ? 2 : shell_test(argc-2,argv+1);
+    } else if (!strcmp(argv[0],"test")) {
+        ret = shell_test(argc-1,argv+1);
+    } else if (!strcmp(argv[0],"source") || !strcmp(argv[0],".")) {
+        ret = argc == 2 ? run_file(argv[1]) : 2;
+    } else if (argc == 1 && strchr(argv[0], '=')) {
+        ret = assign(argv[0],false);
+    } else if (!strcmp(argv[0],"export")) {
+        for (int i = 1; i < argc; i++) if (assign(argv[i],true)) ret = 2;
+    } else if (!strcmp(argv[0],"unset")) {
+        for (int i = 1; i < argc; i++)
+            for (int j = 0; j < nvars; j++)
+                if (!strcmp(argv[i], vars[j].key)) vars[j] = vars[--nvars];
+    } else if (!strcmp(argv[0],"env") && argc == 1) {
+        for (int i = 0; i < nvars; i++) if (vars[i].exported) printf("%s=%s\n",vars[i].key,vars[i].value);
     } else if (strcmp(argv[0], "cd") == 0) {
         const char *target = (argc > 1) ? argv[1] : "/";
         if (chdir(target) != 0) {
@@ -722,15 +766,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         }
 
         if (argc > 0) {
-            int pid = execve(argv[0], argv, NULL);
-            if (pid < 0) {
-                char bin_path[256];
-                int n = snprintf(bin_path, sizeof(bin_path), "/bin/%s", argv[0]);
-                if (n > 0 && n < (int)sizeof(bin_path)) {
-                    pid = execve(bin_path, argv, NULL);
-                }
-            }
-
+            int pid = spawn_path(argv);
             if (pid < 0) {
                 printf("sh: %s: command not found\n", argv[0]);
                 print_flush();
@@ -764,14 +800,167 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
     return ret;
 }
 
+static char *operator_at(char *p, bool list) {
+    char quote = 0;
+    for (; *p; p++) {
+        if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
+        if (*p == quote) { quote = 0; continue; }
+        if (quote) continue;
+        if (*p == '"' || *p == '\'') { quote = *p; continue; }
+        if (list && (*p == ';' || (*p == '&' && p[1] == '&') || (*p == '|' && p[1] == '|'))) return p;
+        if (!list && *p == '|') return p;
+    }
+    return NULL;
+}
+
+static int run_pipeline(char *line);
 static int run_command_line(char *line) {
+    bool execute = true;
+    char *start = line;
+    // Comments start at an unquoted word boundary.
+    char quote = 0;
+    for (char *p = line; *p; p++) {
+        if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
+        if (*p == quote) quote = 0;
+        else if (!quote && (*p == '"' || *p == '\'')) quote = *p;
+        else if (!quote && *p == '#' && (p == line || p[-1] == ' ' || p[-1] == '\t')) { *p = 0; break; }
+    }
+    for (;;) {
+        char *op = operator_at(start,true);
+        char sep = op ? *op : 0;
+        if (op) *op = 0;
+        while (*start == ' ' || *start == '\t') start++;
+        if (execute && *start) last_status = run_pipeline(start);
+        if (!op) return last_status;
+        execute = sep == ';' || (sep == '&' ? last_status == 0 : last_status != 0);
+        start = op + (sep == ';' ? 1 : 2);
+    }
+}
+
+// Compound script commands keep a bounded stack. Loop bodies are reread from
+// the file so that each iteration expands variables with their current values.
+typedef struct {
+    bool parent, active, loop, has_else, matched;
+    int offset, index, count;
+    char words[MAX_LINE], *argv[MAX_ARGS];
+} script_frame_t;
+
+static int loop_value(script_frame_t *f) {
+    char pair[MAX_LINE];
+    int n = snprintf(pair,sizeof(pair),"%s=%s",f->argv[0],f->argv[f->index]);
+    return n < 0 || n >= (int)sizeof(pair) || assign(pair,false);
+}
+
+static bool keyword(char *s, const char *word) {
+    int len = strlen(word);
+    return !strncmp(s,word,len) && (!s[len] || s[len]==' ' || s[len]=='\t' || s[len]==';');
+}
+
+static int run_file(const char *path) {
+    if (source_depth >= 8) { print("sh: source nesting limit\n"); return 2; }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { printf("sh: cannot open %s\n",path); return 1; }
+    script_frame_t *stack = malloc(8*sizeof(*stack));
+    if (!stack) { close(fd); return 1; }
+    source_depth++;
+    char block[512], line[MAX_LINE];
+    int n = 0, pos = 0, offset = 0, used = 0, depth = 0, rc = 0;
+    for (;;) {
+        if (pos == n) {
+            n = read(fd,block,sizeof(block));
+            pos = 0;
+            if (n < 0) { rc = 1; break; }
+            if (!n && !used) {
+                if (depth) goto syntax;
+                break;
+            }
+        }
+        char c = n ? block[pos++] : '\n';
+        if (n) offset++;
+        if (c == '\r') continue;
+        if (c != '\n') {
+            if (used == MAX_LINE-1 || !c) goto syntax;
+            line[used++] = c;
+            continue;
+        }
+        while (used && (line[used-1]==' ' || line[used-1]=='\t')) used--;
+        line[used] = 0;
+        used = 0;
+        char *s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s || *s == '#') continue;
+        script_frame_t *f = depth ? &stack[depth-1] : NULL;
+        bool active = !f || f->active;
+        if (keyword(s,"if") || keyword(s,"for")) {
+            if (depth == 8) goto syntax;
+            f = &stack[depth++];
+            memset(f,0,sizeof(*f));
+            f->parent = active;
+            f->loop = *s == 'f';
+            char *end = operator_at(s,true);
+            if (!end || *end != ';') goto syntax;
+            *end++ = 0;
+            while (*end == ' ' || *end == '\t') end++;
+            if (strcmp(end,f->loop ? "do" : "then")) goto syntax;
+            if (!active) continue;
+            if (f->loop) {
+                char *in, *out;
+                int append;
+                f->count = parse_args(s+3,f->argv,&in,&out,&append,f->words);
+                if (in || out || f->count < 2 || strcmp(f->argv[1],"in")) goto syntax;
+                f->index = 2;
+                f->offset = offset;
+                f->active = f->count > 2;
+                if (f->active && loop_value(f)) goto syntax;
+                if (!f->active) rc = last_status = 0;
+            } else {
+                s += 2;
+                while (*s == ' ' || *s == '\t') s++;
+                if (!*s) goto syntax;
+                f->active = f->matched = run_command_line(s) == 0;
+                rc = 0;
+            }
+        } else if (!strcmp(s,"else")) {
+            if (!f || f->loop || f->has_else) goto syntax;
+            f->has_else = true;
+            f->active = f->parent && !f->matched;
+        } else if (!strcmp(s,"fi")) {
+            if (!f || f->loop) goto syntax;
+            if (f->parent) last_status = rc;
+            depth--;
+        } else if (!strcmp(s,"done")) {
+            if (!f || !f->loop) goto syntax;
+            if (active && ++f->index < f->count) {
+                if (loop_value(f) || lseek(fd,f->offset,SEEK_SET) < 0) goto syntax;
+                offset = f->offset;
+                pos = n = 0;
+            } else depth--;
+        } else if (keyword(s,"while") || keyword(s,"until") || keyword(s,"case") ||
+                   keyword(s,"elif") || keyword(s,"then") || keyword(s,"do") ||
+                   keyword(s,"else") || keyword(s,"fi") || keyword(s,"done")) {
+            goto syntax;
+        } else if (active) rc = run_command_line(s);
+    }
+    goto done;
+syntax:
+    printf("sh: malformed or unsupported script near byte %d\n",offset);
+    rc = 2;
+done:
+    free(stack);
+    close(fd);
+    source_depth--;
+    return rc;
+}
+
+static int run_pipeline(char *line) {
+    char words[MAX_LINE], other[MAX_LINE];
     // Trim leading spaces
     char *p = line;
     while (*p == ' ' || *p == '\t') p++;
     if (*p == '\0') return 0;
 
     // Check for pipeline |
-    char *pipe_pos = strchr(p, '|');
+    char *pipe_pos = operator_at(p, false);
     if (pipe_pos) {
         *pipe_pos = '\0';
         char *cmd1_str = p;
@@ -781,8 +970,8 @@ static int run_command_line(char *line) {
         char *r_in1 = NULL, *r_out1 = NULL, *r_in2 = NULL, *r_out2 = NULL;
         int a_out1 = 0, a_out2 = 0;
 
-        int c1_argc = parse_args(cmd1_str, c1_argv, &r_in1, &r_out1, &a_out1);
-        int c2_argc = parse_args(cmd2_str, c2_argv, &r_in2, &r_out2, &a_out2);
+        int c1_argc = parse_args(cmd1_str, c1_argv, &r_in1, &r_out1, &a_out1, words);
+        int c2_argc = parse_args(cmd2_str, c2_argv, &r_in2, &r_out2, &a_out2, other);
 
         if (c1_argc <= 0 || c2_argc <= 0) {
             if (c1_argc == 0 || c2_argc == 0) {
@@ -837,22 +1026,26 @@ static int run_command_line(char *line) {
     char *redir_in = NULL;
     char *redir_out = NULL;
     int append_out = 0;
-    int parsed_argc = parse_args(p, cmd_argv, &redir_in, &redir_out, &append_out);
+    int parsed_argc = parse_args(p, cmd_argv, &redir_in, &redir_out, &append_out, words);
     if (parsed_argc < 0) return 1;
 
     return execute_command_ex(parsed_argc, cmd_argv, redir_in, redir_out, append_out, NULL);
 }
 
 int main(int argc, char *argv[]) {
+    for (char **e = environ; e && *e; e++) assign(*e,true);
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: sh [-c \"command\"] [--help]\n");
-        print("KyroOS POSIX-compatible shell with built-in Tmux-like window multiplexer.\n");
+        print("Usage: sh [-c \"command\" | script [args...]]\n");
+        print("KyroOS shell with built-in Tmux-like window multiplexer.\n");
         print("Type 'help' inside the shell for builtins or 'win' for window management.\n");
         print_flush();
         return 0;
     }
 
-    if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+    if (argc > 1 && !strcmp(argv[1], "-c")) {
+        if (argc < 3 || strlen(argv[2]) >= MAX_LINE) return 2;
+        nargs = argc - 3;
+        args = argv + 3;
         char cmd_copy[MAX_LINE];
         strncpy(cmd_copy, argv[2], sizeof(cmd_copy) - 1);
         cmd_copy[sizeof(cmd_copy) - 1] = '\0';
@@ -861,6 +1054,11 @@ int main(int argc, char *argv[]) {
         return ret;
     }
 
+    if (argc > 1) {
+        nargs = argc-1;
+        args = argv+1;
+        return run_file(argv[1]);
+    }
     win_init();
 
     gethostname(current_hostname, sizeof(current_hostname));
