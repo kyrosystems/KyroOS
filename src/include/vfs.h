@@ -119,6 +119,8 @@ uint32_t vfs_default_mode_for(uint32_t flags, struct thread *t); // umask applie
 #define O_WRONLY    0x0002 // Open for writing only
 #define O_RDWR      0x0003 // Open for reading and writing
 #define O_CREAT     0x0040 // Create file if it does not exist
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW  0x20000
 #define O_CLOEXEC   0x80000
 #define O_EXCL      0x0080
 #define O_TRUNC     0x0200 // Truncate size to 0

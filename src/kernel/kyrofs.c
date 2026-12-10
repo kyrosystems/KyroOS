@@ -134,8 +134,10 @@ static int kyrofs_readdir(vfs_node_t *node, uint32_t index, struct dirent *dir_e
     return 0;
 }
 
-int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
-    if (!parent || !name) return -1;
+static int create_node_mode(vfs_node_t *parent, char *name, uint32_t flags, uint16_t mode) {
+    if (!parent || !name) return -EINVAL;
+    if (parent->finddir == kyrofs_finddir && ((kyrofs_ino_dirent_t *)parent)->unlinked)
+        return -ENOENT;
     kyrofs_ino_dirent_t *new_de = (kyrofs_ino_dirent_t *)kmalloc(sizeof(kyrofs_ino_dirent_t));
     if (!new_de) return -1;
     memset(new_de, 0, sizeof(kyrofs_ino_dirent_t));
@@ -147,8 +149,7 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
     {
         extern thread_t *get_current_thread(void);
         thread_t *ct = get_current_thread();
-        uint32_t base = (flags & VFS_DIRECTORY) ? DEFAULT_DIR_MODE : DEFAULT_FILE_MODE;
-        uint16_t fmode = base & ~(ct ? ct->umask : 022);
+        uint16_t fmode = mode & 0777 & ~(ct ? ct->umask : 022);
         new_de->node.uid = ct ? ct->euid : 0;
         new_de->node.gid = ct ? ct->egid : 0;
         new_de->node.mode = fmode;
@@ -171,8 +172,6 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
         new_de->node.ptr = content;
         new_de->node.read = kyrofs_read;
         new_de->node.write = kyrofs_write;
-        new_de->node.open = kyrofs_open;
-        new_de->node.close = kyrofs_close;
     } else {
         new_de->node.ptr = NULL;
         new_de->node.finddir = kyrofs_finddir;
@@ -185,6 +184,9 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
         new_de->node.ioctl = kyrofs_ioctl;
     }
 
+    // A directory descriptor can outlive removal of its last name.
+    new_de->node.open = kyrofs_open;
+    new_de->node.close = kyrofs_close;
     new_de->parent = parent;
     new_de->next = (kyrofs_ino_dirent_t *)parent->ptr;
     parent->ptr = new_de;
@@ -197,15 +199,20 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
     return rc;
 }
 
+int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
+    return create_node_mode(parent, name, flags,
+                            flags & VFS_DIRECTORY ? DEFAULT_DIR_MODE : DEFAULT_FILE_MODE);
+}
+
 static int kyrofs_mkdir(vfs_node_t *node, char *name, uint16_t mode) {
-    (void)mode;
-    if (vfs_finddir(node, name)) return -1;
-    return kyrofs_create_node(node, name, VFS_DIRECTORY);
+    if (vfs_finddir(node, name)) return -EEXIST;
+    return create_node_mode(node, name, VFS_DIRECTORY, mode);
 }
 
 static int kyrofs_create(vfs_node_t *node, char *name, uint16_t mode) {
-    (void)mode;
-    return kyrofs_create_node(node, name, VFS_FILE);
+    if (vfs_finddir(node, name)) return -EEXIST;
+    // Internal callers historically pass zero. openat supplies S_IFREG even for 000.
+    return create_node_mode(node, name, VFS_FILE, mode ? mode : DEFAULT_FILE_MODE);
 }
 
 static void release_unlinked(kyrofs_ino_dirent_t *entry) {
@@ -269,19 +276,16 @@ static int may_move(vfs_node_t *parent, vfs_node_t *file) {
     int rc = vfs_check_parent_write(parent);
     if (rc) return rc;
     if (parent->remove != kyrofs_remove) return -EXDEV;
+    if (((kyrofs_ino_dirent_t *)parent)->unlinked) return -ENOENT;
     thread_t *t = get_current_thread();
     if (file && (parent->mode & 01000) && t->euid && t->euid != parent->uid &&
         t->euid != file->uid) return -EPERM;
     return 0;
 }
 
-// Both paths have already been resolved against the caller's working directory.
-int kyrofs_rename(char *from, char *to) {
-    char *a = strrchr(from,'/'), *b = strrchr(to,'/');
-    if (!a || !b || !a[1] || !b[1]) return -EINVAL;
-    *a++ = 0; *b++ = 0;
-    vfs_node_t *src = vfs_resolve_path(vfs_root,*from ? from : "/");
-    vfs_node_t *dst = vfs_resolve_path(vfs_root,*to ? to : "/");
+int kyrofs_renameat(vfs_node_t *src, char *a, vfs_node_t *dst, char *b) {
+    if (!src || !dst || !*a || !*b || !strcmp(a,".") || !strcmp(a,"..") ||
+        !strcmp(b,".") || !strcmp(b,"..")) return -EINVAL;
     vfs_node_t *old = vfs_finddir(src,a), *victim = vfs_finddir(dst,b);
     if (!old || !dst) return -ENOENT;
     if (old->write != kyrofs_write || (victim && victim->write != kyrofs_write))
@@ -327,15 +331,18 @@ static int kyrofs_rmdir(vfs_node_t *node, char *name, uint16_t mode) {
     kyrofs_ino_dirent_t *prev = NULL;
     while (cur) {
         if (strcmp(cur->node.name, name) == 0) {
-            if (!(cur->node.flags & VFS_DIRECTORY)) return -1;
-            if (cur->node.ptr != NULL) return -1;
+            if (!(cur->node.flags & VFS_DIRECTORY)) return -ENOTDIR;
+            if (cur->node.finddir != kyrofs_finddir) return -EBUSY;
+            if (cur->node.ptr != NULL) return -ENOTEMPTY;
             if (prev) prev->next = cur->next; else node->ptr = cur->next;
             int rc=checkpoint(node);
             if (rc) {
                 if (prev) prev->next=cur; else node->ptr=cur;
                 return rc;
             }
-            kfree(cur);
+            cur->parent = NULL;
+            cur->unlinked = true;
+            release_unlinked(cur);
             return 0;
         }
         prev = cur; cur = cur->next;

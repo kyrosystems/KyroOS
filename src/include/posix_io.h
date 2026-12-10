@@ -15,6 +15,12 @@ struct timespec { int64_t tv_sec, tv_nsec; };
 #define IOV_MAX 16
 struct iovec { void *iov_base; unsigned long iov_len; };
 
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR 0x200
+#define AT_EACCESS 0x200
+#define AT_EMPTY_PATH 0x1000
+
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2

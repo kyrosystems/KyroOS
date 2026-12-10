@@ -62,6 +62,78 @@ static void test_command_io(void) {
           shell_result("sh -c 'test \"$@\"' app a = b",1),"quoted positional argument list");
 }
 
+static void test_at(void) {
+    char name[64], cwd[MAX_FILENAME_LEN], after[MAX_FILENAME_LEN];
+    snprintf(name, sizeof(name), "at-%u-%u", getuid(), getpid());
+    struct stat st, other;
+    int tmp = openat(-1, "/tmp", O_RDONLY | O_DIRECTORY);
+    bool ok = tmp >= 0 && !getcwd(cwd, sizeof(cwd)) && !chdir("/tmp");
+    uint32_t mask = umask(0027);
+    int made = mkdirat(AT_FDCWD, name, 0777);
+    int dir = openat(tmp, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    check(ok && !made && dir >= 0 && !fstatat(tmp, name, &st, 0) &&
+          S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0750 &&
+          fcntl(dir, F_GETFD) == FD_CLOEXEC, "mkdirat cwd, umask and directory descriptor");
+    int file = openat(dir, "./item", O_CREAT | O_EXCL | O_RDWR, 0666);
+    umask(mask);
+    check(ok && !chdir(cwd) && file >= 0 && write(file, "abc", 3) == 3 &&
+          !fstatat(dir, "item", &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+          (st.st_mode & 0777) == 0640 && st.st_size == 3 &&
+          !fstatat(file, "", &other, AT_EMPTY_PATH) && st.st_ino == other.st_ino &&
+          !getcwd(after, sizeof(after)) && !strcmp(cwd, after),
+          "openat and fstatat stay relative to dirfd across chdir");
+    check(openat(dir, "item", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST &&
+          openat(dir, "item", O_RDONLY | O_DIRECTORY) == -1 && errno == ENOTDIR &&
+          openat(file, "other", O_RDONLY) == -1 && errno == ENOTDIR &&
+          openat(-1, "other", O_RDONLY) == -1 && errno == EBADF &&
+          fstatat(dir, "", &st, 0) == -1 && errno == ENOENT &&
+          fstatat(dir, "item", &st, AT_REMOVEDIR) == -1 && errno == EINVAL &&
+          fstatat(dir, "item/", &st, 0) == -1 && errno == ENOTDIR &&
+          fstatat(dir, "missing/../item", &st, 0) == -1 && errno == ENOENT &&
+          unlinkat(dir, "item", AT_SYMLINK_NOFOLLOW) == -1 && errno == EINVAL,
+          "dirfd errors, exclusive create and component checks");
+    check(!fchmodat(dir, "item", 0600, AT_SYMLINK_NOFOLLOW) &&
+          !faccessat(dir, "item", R_OK | W_OK, AT_EACCESS) &&
+          faccessat(dir, "item", X_OK, 0) == -1 && errno == EACCES &&
+          !fstatat(dir, "item", &st, 0) && (st.st_mode & 0777) == 0600,
+          "fchmodat and faccessat");
+    int owner = fchownat(dir, "item", UINT32_MAX, UINT32_MAX, 0);
+    check(getuid() ? owner == -1 && errno == EPERM : !owner &&
+          !fstatat(dir, "item", &st, 0) && !st.st_uid && !st.st_gid,
+          "fchownat privileges and unchanged ids");
+    int secret = openat(dir, "private", O_CREAT | O_EXCL | O_RDWR, 0);
+    char byte = 0;
+    check(secret >= 0 && !fstat(secret, &st) && !(st.st_mode & 0777) &&
+          write(secret, "p", 1) == 1 && pread(secret, &byte, 1, 0) == 1 && byte == 'p' &&
+          (!getuid() || (openat(dir, "private", O_RDONLY) == -1 && errno == EACCES)) &&
+          !unlinkat(dir, "private", 0), "openat mode zero preserves only existing file access");
+    close(secret);
+    int sub = mkdirat(dir, "sub/", 0700) == 0 ? openat(dir, "sub", O_RDONLY | O_DIRECTORY) : -1;
+    if (getuid()) {
+        check(!fchmodat(dir, "sub", 0600, 0) &&
+              fstatat(dir, "sub/../item", &st, 0) == -1 && errno == EACCES &&
+              mkdirat(sub, "blocked", 0700) == -1 && errno == EACCES &&
+              !fchmodat(dir, "sub", 0700, 0), "dirfd rechecks search permissions before dot-dot");
+    }
+    check(sub >= 0 && !renameat(dir, "item", sub, "new") &&
+          !fstatat(sub, "../sub//new", &st, 0) && st.st_ino == other.st_ino &&
+          unlinkat(dir, "sub", AT_REMOVEDIR) == -1 && errno == ENOTEMPTY &&
+          unlinkat(dir, "sub", 0) == -1 && errno == EISDIR &&
+          !unlinkat(sub, "new", 0) && !fstat(file, &st) && st.st_size == 3,
+          "renameat across directories and unlinkat open file");
+    close(file);
+    int alias = dup(sub);
+    close(sub);
+    check(alias >= 0 && !unlinkat(dir, "sub", AT_REMOVEDIR) &&
+          !fstatat(alias, ".", &st, 0) && S_ISDIR(st.st_mode) &&
+          mkdirat(alias, "orphan", 0700) == -1 && errno == ENOENT,
+          "removed directory pinned until last close and rejects creation");
+    close(alias);
+    close(dir);
+    check(!unlinkat(tmp, name, AT_REMOVEDIR), "unlinkat directory cleanup");
+    close(tmp);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1],"--emit")) {
         static unsigned char data[12289];
@@ -258,6 +330,7 @@ int main(int argc, char **argv) {
         check(WIFEXITED(status) && WEXITSTATUS(status) == 1, "encoded child exit status");
     }
     check(waitpid(getpid(), &status, WNOHANG) == -1, "cannot wait for self");
+    test_at();
     test_command_io();
     print_flush();
     // Console marker lets the host test observe results even under redirection

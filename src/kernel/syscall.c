@@ -1,6 +1,7 @@
 #define KYRO_KERNEL_DISPLAY
 #include "display.h"
 #include "syscall.h"
+#include "posix_io.h"
 #include "elf.h"
 #include "errno.h"
 #include "event.h"
@@ -42,6 +43,21 @@ static void sys_exit(struct registers *regs) {
   thread_exit();
 }
 
+// Open grants access to the open file description, even if a later chmod
+// or a creation mode of 000 prevents another open. Retain the device checks
+// in the VFS and validate the descriptor's access mode on every operation.
+static int64_t file_io(fd_entry_t *fd, bool writing, uint64_t offset, size_t size, uint8_t *buf) {
+  if (!(fd->data.file.flags & (writing ? O_WRONLY : O_RDONLY))) return -EBADF;
+  vfs_node_t *node = fd->data.file.node;
+  if (node->flags & VFS_DIRECTORY) return -EISDIR;
+  if (node->flags & VFS_FILE) {
+    if (writing && node->write) return (int32_t)node->write(node, offset, size, buf);
+    if (!writing && node->read) return (int32_t)node->read(node, offset, size, buf);
+    return -EOPNOTSUPP;
+  }
+  return (int32_t)(writing ? vfs_write(node, offset, size, buf) : vfs_read(node, offset, size, buf));
+}
+
 static void sys_write(struct registers *regs) {
   int fd = (int)regs->rdi;
   char *buffer = (char *)regs->rsi;
@@ -63,16 +79,13 @@ static void sys_write(struct registers *regs) {
   }
 
   if (t->fd_table[fd].type == FD_TYPE_FILE) {
-    if (!(t->fd_table[fd].data.file.flags & O_WRONLY)) { regs->rax = -EBADF; return; }
-    if (t->fd_table[fd].data.file.node->flags & VFS_DIRECTORY) { regs->rax = -EISDIR; return; }
     uint64_t current_offset = FD_OFFSET(t->fd_table[fd]);
     if (t->fd_table[fd].data.file.flags & O_APPEND) {
       current_offset =
           t->fd_table[fd].data.file.node->length; // For append, write at end
     }
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_write: Writing to file FD %d, offset %llu, size %u", fd, current_offset, size);
-    regs->rax = (int32_t)vfs_write(t->fd_table[fd].data.file.node, current_offset, size,
-                          (uint8_t *)buffer);
+    regs->rax = file_io(&t->fd_table[fd], true, current_offset, size, (uint8_t *)buffer);
     if ((int64_t)regs->rax >= 0) {
       FD_OFFSET(t->fd_table[fd]) =
           current_offset + regs->rax; // Update offset
@@ -135,141 +148,125 @@ static vfs_node_t *resolve_for_thread(const char *path) {
   if (canonicalize_path(cwd,path,canon,sizeof(canon))) return NULL;
   return vfs_resolve_path(vfs_root, canon);
 }
-static void sys_open(struct registers *regs) {
-  char *user_path = (char *)regs->rdi;
-  int flags = (int)regs->rsi; // Get flags from rsi
-  klog(LOG_DEBUG, "SYSCALL_ENTRY: sys_open: user_path=%p, flags=%x", user_path, flags);
+// Resolve from the descriptor itself. Never change cwd, and never fold away
+// a missing, non-directory or inaccessible component before processing "..".
+typedef struct {
+  vfs_node_t *parent, *node;
+  char name[MAX_FILENAME_LEN];
+  bool trailing;
+} at_path_t;
 
-  // Copy path from userspace to a kernel buffer to avoid faulting.
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, user_path, sizeof(path));
-  if (rc != 0) {
-    klog(LOG_ERROR, "SYSCALL_EXIT: sys_open: Invalid user path pointer. Denying.");
-    regs->rax = (uint64_t)rc;
-    return;
-  }
-  klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Resolved path: '%s'", path);
-
-  if (!*path) { regs->rax = -ENOENT; return; }
-  thread_t *owner = get_current_thread();
-  int available = 0;
-  while (available < MAX_FILES && owner->fd_table[available].type) available++;
-  if (available == MAX_FILES) { regs->rax = -EMFILE; return; }
-  char absolute[MAX_FILENAME_LEN];
-  rc = canonicalize_path(owner->cwd,path,absolute,sizeof(absolute));
-  if (rc) { regs->rax = rc; return; }
-  vfs_node_t *node = vfs_resolve_path(vfs_root,absolute);
-  if (path[strlen(path)-1] == '/' && (!node || !(node->flags & VFS_DIRECTORY))) {
-    regs->rax = node ? -ENOTDIR : -ENOENT;
-    return;
-  }
-
-  if (node && (flags & O_CREAT) && (flags & O_EXCL)) { regs->rax = -EEXIST; return; }
-  // Handle O_CREAT flag
-  if (!node && (flags & O_CREAT)) {
-    klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: File '%s' not found, O_CREAT set. Attempting to create.", path);
-    // Find parent directory
-    char parent_path[MAX_FILENAME_LEN];
-    parent_path[0] = '\0';
-    char filename[MAX_FILENAME_LEN];
-    char *last_slash = strrchr(path, '/');
-    vfs_node_t *parent_node;
-
-    if (last_slash && last_slash != path) {
-      int parent_len = (int)(last_slash - path);
-      if (parent_len >= MAX_FILENAME_LEN) parent_len = MAX_FILENAME_LEN - 1;
-      strncpy(parent_path, path, parent_len);
-      parent_path[parent_len] = '\0';
-      strncpy(filename, last_slash + 1, MAX_FILENAME_LEN - 1);
-      filename[MAX_FILENAME_LEN - 1] = '\0'; // Ensure null-termination
-      parent_node = resolve_for_thread(parent_path);
-    } else {
-      // File in root, or current directory for relative path.
-      if (last_slash == path) {
-        strncpy(filename, path + 1, MAX_FILENAME_LEN - 1); // "/name"
-        filename[MAX_FILENAME_LEN - 1] = '\0';
-        parent_node = vfs_root;
-      } else {
-        strncpy(filename, path, MAX_FILENAME_LEN - 1);
-        filename[MAX_FILENAME_LEN - 1] = '\0';
-        // Relative to the thread's cwd node
-        thread_t *tc = get_current_thread();
-        parent_node = (tc && tc->cwd[0] && strcmp(tc->cwd, "/") != 0)
-                          ? resolve_for_thread(tc->cwd) : vfs_root;
-        if (!parent_node) parent_node = vfs_root;
-      }
-    }
-
-    if (!parent_node || !(parent_node->flags & VFS_DIRECTORY)) {
-      regs->rax = (uint64_t)-1; // Parent not found or not a directory
-      klog(LOG_ERROR,
-           "SYSCALL_EXIT: sys_open: Parent directory not found or invalid for %s. Returning -1.",
-           path);
-      return;
-    }
-    klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Creating file '%s' in parent '%s'", filename, parent_path);
-    int perm = vfs_check_parent_write(parent_node);
-    if (perm) { regs->rax = perm; return; }
-    if (vfs_create(parent_node, filename, 0) != 0) {
-      regs->rax = (uint64_t)-1;                                // Creation failed
-      klog(LOG_ERROR, "SYSCALL_EXIT: sys_open: Failed to create file %s. Returning -1.", path);
-      return;
-    }
-    node = resolve_for_thread(path); // Resolve again to get the newly created node
-    if (!node) {
-      regs->rax = (uint64_t)-1; // Should not happen if create succeeded
-      klog(LOG_ERROR,
-           "SYSCALL_EXIT: sys_open: Created file %s but could not resolve it. Returning -1.",
-           path);
-      return;
-    }
-    klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: File '%s' created successfully.", path);
-    // Ownership + umask for the new node (POSIX-style)
-    thread_t *tc = get_current_thread();
-    if (tc) {
-      vfs_node_set_owner(node, tc->euid, tc->egid,
-                         (uint16_t)vfs_default_mode_for(node->flags, tc));
-    }
-  } else if (!node) {
-    regs->rax = (uint64_t)-ENOENT;
-    klog(LOG_WARN, "SYSCALL_EXIT: sys_open: File not found: %s. O_CREAT not set. Returning -1.", path);
-    return;
-  }
-
-  // File exists or was created, now handle other flags
-  // Permission check for the requested access mode
-  {
-    int amode = ((flags & O_RDONLY) ? 4 : 0) | ((flags & O_WRONLY) ? 2 : 0);
-    if (!amode || ((flags & O_TRUNC) && !(flags & O_WRONLY))) { regs->rax = -EINVAL; return; }
-    int ac = vfs_check_access(node, amode);
-    if (ac != 0) { regs->rax = (uint64_t)ac; return; }
-  }
-  if ((flags & O_TRUNC) && (node->flags & VFS_FILE)) {
-    int trunc_rc=kyrofs_truncate(node,0);
-    if (trunc_rc && trunc_rc!=-EOPNOTSUPP) { regs->rax=trunc_rc; return; }
-  }
-  if (node->open) {
-    klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Calling node->open for '%s' with flags %x", path, flags);
-    node->open(node, flags);
-  }
-
+static int access_as(vfs_node_t *node, int mode, bool real) {
   thread_t *t = get_current_thread();
-  for (int i = 0; i < MAX_FILES; i++) {
-    if (t->fd_table[i].type == FD_TYPE_NONE) { // Check if slot is free
-      t->fd_table[i].type = FD_TYPE_FILE;
-      t->fd_table[i].data.file.node = node;
-      t->fd_table[i].data.file.flags = flags;
-      t->fd_table[i].cloexec = (flags & O_CLOEXEC) != 0;
-      FD_OFFSET(t->fd_table[i]) =
-          (flags & O_APPEND) ? node->length
-                             : 0; // Set initial offset for append
-      regs->rax = i;              // Return the file descriptor
-      klog(LOG_DEBUG, "SYSCALL_EXIT: sys_open: Opened file '%s' successfully. FD=%llu.", path, regs->rax);
-      return;
+  uint32_t uid = real ? t->uid : t->euid, gid = real ? t->gid : t->egid;
+  int shift = uid == node->uid ? 6 : gid == node->gid ? 3 : 0;
+  int bits = (node->mode >> shift) & 7;
+  if (!uid) bits = (node->flags & VFS_DIRECTORY) || (node->mode & 0111) ? 7 : 6;
+  return (bits & mode) == mode ? 0 : -EACCES;
+}
+
+static int walk_at(vfs_node_t *base, const char *path, bool real, at_path_t *out) {
+  while (*path == '/') path++;
+  if (!*path) {
+    *out = (at_path_t){ .node = base, .trailing = true };
+    return 0;
+  }
+  for (;;) {
+    if (!(base->flags & VFS_DIRECTORY)) return -ENOTDIR;
+    int rc = access_as(base, X_OK, real);
+    if (rc) return rc;
+    const char *start = path;
+    while (*path && *path != '/') path++;
+    size_t len = path - start;
+    if (len >= sizeof(out->name)) return -ENAMETOOLONG;
+    memcpy(out->name, start, len);
+    out->name[len] = 0;
+    out->parent = base;
+    out->node = !strcmp(out->name, ".") ? base : vfs_finddir(base, out->name);
+    out->trailing = *path == '/';
+    while (*path == '/') path++;
+    if (!*path) {
+      if (out->trailing && out->node && !(out->node->flags & VFS_DIRECTORY)) return -ENOTDIR;
+      return 0; // A missing final component is valid for creation.
+    }
+    if (!out->node) return -ENOENT;
+    base = out->node;
+  }
+}
+
+static int lookup_at(int dirfd, const char *user, bool real, bool empty, at_path_t *out) {
+  char path[MAX_FILENAME_LEN];
+  int rc = copy_user_string(path, user, sizeof(path));
+  if (rc) return rc;
+  if (!*path && !empty) return -ENOENT;
+  thread_t *t = get_current_thread();
+  vfs_node_t *base = vfs_root;
+  if (*path != '/') {
+    if (dirfd == AT_FDCWD) {
+      if (*t->cwd && strcmp(t->cwd, "/")) {
+        rc = walk_at(base, t->cwd, real, out);
+        if (rc) return rc;
+        base = out->node;
+        if (!base) return -ENOENT;
+        if (!(base->flags & VFS_DIRECTORY)) return -ENOTDIR;
+      }
+    } else {
+      if (dirfd < 0 || dirfd >= MAX_FILES || !t->fd_table[dirfd].type) return -EBADF;
+      fd_entry_t *fd = &t->fd_table[dirfd];
+      if (fd->type != FD_TYPE_FILE) return *path ? -ENOTDIR : -EBADF;
+      base = fd->data.file.node;
+      if (!base) return -EBADF;
     }
   }
-  regs->rax = (uint64_t)-1; // No free file descriptors
-  klog(LOG_ERROR, "SYSCALL_EXIT: sys_open: No free file descriptors for %s. Returning -1.", path);
+  return walk_at(base, path, real, out);
+}
+
+static void sys_open(struct registers *r) {
+  bool at = r->rax == SYS_OPENAT;
+  int flags = at ? r->rdx : r->rsi;
+  uint16_t mode = at ? r->r10 & 0777 : DEFAULT_FILE_MODE;
+  int access = ((flags & O_RDONLY) ? R_OK : 0) | ((flags & O_WRONLY) ? W_OK : 0);
+  if (!access || ((flags & O_TRUNC) && !(flags & O_WRONLY)) ||
+      ((flags & O_DIRECTORY) && (flags & O_CREAT)) ||
+      (flags & ~(O_RDWR | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_CLOEXEC |
+                 O_DIRECTORY | O_NOFOLLOW))) { r->rax = -EINVAL; return; }
+  thread_t *t = get_current_thread();
+  int i = 0;
+  while (i < MAX_FILES && t->fd_table[i].type) i++;
+  if (i == MAX_FILES) { r->rax = -EMFILE; return; }
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &p);
+  if (rc) { r->rax = rc; return; }
+  vfs_node_t *node = p.node;
+  if (!node) {
+    if (!(flags & O_CREAT) || p.trailing) { r->rax = -ENOENT; return; }
+    rc = vfs_create(p.parent, p.name, S_IFREG | mode);
+    if (rc) { r->rax = rc; return; }
+    node = vfs_finddir(p.parent, p.name);
+    if (!node) { r->rax = -EIO; return; }
+  } else {
+    if ((flags & O_CREAT) && (flags & O_EXCL)) { r->rax = -EEXIST; return; }
+    if ((flags & O_DIRECTORY) && !(node->flags & VFS_DIRECTORY)) { r->rax = -ENOTDIR; return; }
+    if ((node->flags & VFS_DIRECTORY) && (flags & (O_WRONLY | O_CREAT))) {
+      r->rax = -EISDIR; return;
+    }
+    rc = vfs_check_access(node, access);
+    if (rc) { r->rax = rc; return; }
+    if ((flags & O_TRUNC) && (node->flags & VFS_FILE)) {
+      rc = kyrofs_truncate(node, 0);
+      if (rc && rc != -EOPNOTSUPP) { r->rax = rc; return; }
+    }
+  }
+  if (node->open) node->open(node, flags);
+  fd_entry_t *fd = &t->fd_table[i];
+  memset(fd, 0, sizeof(*fd));
+  fd->type = FD_TYPE_FILE;
+  fd->data.file.node = node;
+  fd->data.file.flags = flags;
+  fd->cloexec = (flags & O_CLOEXEC) != 0;
+  FD_OFFSET(*fd) = (flags & O_APPEND) ? node->length : 0;
+  r->rax = i;
 }
 
 static void sys_close(struct registers *regs) {
@@ -308,13 +305,8 @@ static void sys_read(struct registers *regs) {
   }
 
   if (t->fd_table[fd].type == FD_TYPE_FILE) {
-    if (!(t->fd_table[fd].data.file.flags & O_RDONLY)) { regs->rax = -EBADF; return; }
-    if (t->fd_table[fd].data.file.node->flags & VFS_DIRECTORY) { regs->rax = -EISDIR; return; }
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_read: Reading from file FD %d, offset %llu, size %u", fd, FD_OFFSET(t->fd_table[fd]), size);
-    // VFS callbacks encode -errno in uint32_t. Widen it as a signed result.
-    regs->rax = (int32_t)
-        vfs_read(t->fd_table[fd].data.file.node,
-                 FD_OFFSET(t->fd_table[fd]), size, (uint8_t *)buf);
+    regs->rax = file_io(&t->fd_table[fd], false, FD_OFFSET(t->fd_table[fd]), size, (uint8_t *)buf);
     if ((int64_t)regs->rax >= 0) {
       FD_OFFSET(t->fd_table[fd]) += regs->rax; // Update offset
       klog(LOG_DEBUG, "SYSCALL_EXIT: sys_read: Read %llu bytes from FD %d. New offset %llu.", regs->rax, fd, FD_OFFSET(t->fd_table[fd]));
@@ -340,101 +332,28 @@ static void sys_read(struct registers *regs) {
 
 static void fill_stat_from_node(vfs_node_t *node, struct stat *st);
 
-static void sys_stat(struct registers *regs) {
-  char *user_path = (char *)regs->rdi;
-  struct stat *stat_buf = (struct stat *)regs->rsi;
-
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, user_path, sizeof(path));
-  if (rc != 0) {
-    regs->rax = (uint64_t)rc;
-    return;
-  }
-
-  if (validate_user_write(stat_buf, sizeof(struct stat)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-  }
-
-  vfs_node_t *node = resolve_for_thread(path);
-  if (!node) {
-    regs->rax = (uint64_t)-ENOENT;
-    return;
-  }
-
-  struct stat st;
-  if (node->stat) {
-    int sret = node->stat(node, &st);
-    if (sret != 0) {
-      regs->rax = (uint64_t)sret;
-      return;
-    }
-  } else {
-    fill_stat_from_node(node, &st);
-  }
-  if (copy_to_user(stat_buf, &st, sizeof(st)) != 0) {
-    regs->rax = (uint64_t)-EFAULT;
-    return;
-  }
-  regs->rax = 0;
+static void sys_stat(struct registers *r) {
+  bool at = r->rax == SYS_FSTATAT;
+  int flags = at ? r->r10 : 0;
+  if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) { r->rax = -EINVAL; return; }
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, flags & AT_EMPTY_PATH, &p);
+  if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
+  struct stat st = {0};
+  if (p.node->stat) rc = p.node->stat(p.node, &st);
+  else fill_stat_from_node(p.node, &st);
+  if (!rc && copy_to_user((void *)(at ? r->rdx : r->rsi), &st, sizeof(st))) rc = -EFAULT;
+  r->rax = rc;
 }
 
-static void sys_mkdir(struct registers *regs) {
-  char *user_path = (char *)regs->rdi;
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, user_path, sizeof(path));
-  if (rc != 0) {
-    regs->rax = (uint64_t)rc;
-    return;
-  }
-
-  thread_t *t = get_current_thread();
-  const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
-  char full_path[MAX_FILENAME_LEN];
-  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
-  if (path_rc) { regs->rax = path_rc; return; }
-
-  char parent_path[MAX_FILENAME_LEN];
-  char child_name[MAX_FILENAME_LEN];
-  char *last_slash = strrchr(full_path, '/');
-  if (!last_slash || last_slash == full_path) {
-    strncpy(parent_path, "/", sizeof(parent_path) - 1);
-    strncpy(child_name, last_slash ? last_slash + 1 : full_path, sizeof(child_name) - 1);
-  } else {
-    size_t plen = last_slash - full_path;
-    strncpy(parent_path, full_path, plen);
-    parent_path[plen] = '\0';
-    strncpy(child_name, last_slash + 1, sizeof(child_name) - 1);
-  }
-  parent_path[sizeof(parent_path) - 1] = '\0';
-  child_name[sizeof(child_name) - 1] = '\0';
-
-  if (child_name[0] == '\0' || strcmp(child_name, ".") == 0 || strcmp(child_name, "..") == 0) {
-    regs->rax = -EINVAL;
-    return;
-  }
-
-  vfs_node_t *parent_node = vfs_resolve_path(vfs_root, parent_path);
-  if (!parent_node) {
-    regs->rax = -ENOENT;
-    return;
-  }
-  if (!(parent_node->flags & VFS_DIRECTORY)) {
-    regs->rax = -ENOTDIR;
-    return;
-  }
-  if (vfs_finddir(parent_node, child_name)) {
-    regs->rax = -EEXIST;
-    return;
-  }
-  int ac = vfs_check_parent_write(parent_node);
-  if (ac != 0) {
-    regs->rax = (uint64_t)ac;
-    return;
-  }
-
-  uint16_t mode = t ? (uint16_t)(~t->umask & 0777) : 0755;
-  regs->rax = vfs_mkdir(parent_node, child_name, mode);
+static void sys_mkdir(struct registers *r) {
+  bool at = r->rax == SYS_MKDIRAT;
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &p);
+  if (rc || p.node) { r->rax = rc ? rc : -EEXIST; return; }
+  r->rax = vfs_mkdir(p.parent, p.name, at ? r->rdx & 0777 : 0777);
 }
 
 static void sys_readdir(struct registers *regs) {
@@ -470,92 +389,16 @@ static void sys_readdir(struct registers *regs) {
       dir_entry); // vfs_readdir now returns int (1 for success, 0 for end)
 }
 
-static void sys_unlink(struct registers *regs) {
-  char *user_path = (char *)regs->rdi;
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, user_path, sizeof(path));
-  if (rc != 0) {
-    regs->rax = (uint64_t)rc;
-    return;
-  }
-
-  thread_t *t = get_current_thread();
-  const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
-  char full_path[MAX_FILENAME_LEN];
-  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
-  if (path_rc) { regs->rax = path_rc; return; }
-
-  char parent_path[MAX_FILENAME_LEN];
-  char child_name[MAX_FILENAME_LEN];
-  char *last_slash = strrchr(full_path, '/');
-  if (!last_slash || last_slash == full_path) {
-    strncpy(parent_path, "/", sizeof(parent_path) - 1);
-    strncpy(child_name, last_slash ? last_slash + 1 : full_path, sizeof(child_name) - 1);
-  } else {
-    size_t plen = last_slash - full_path;
-    strncpy(parent_path, full_path, plen);
-    parent_path[plen] = '\0';
-    strncpy(child_name, last_slash + 1, sizeof(child_name) - 1);
-  }
-  parent_path[sizeof(parent_path) - 1] = '\0';
-  child_name[sizeof(child_name) - 1] = '\0';
-
-  vfs_node_t *parent_node = vfs_resolve_path(vfs_root, parent_path);
-  if (!parent_node) {
-    regs->rax = -ENOENT;
-    return;
-  }
-  int ac = vfs_check_parent_write(parent_node);
-  if (ac != 0) {
-    regs->rax = (uint64_t)ac;
-    return;
-  }
-
-  regs->rax = vfs_remove(parent_node, child_name);
-}
-
-static void sys_rmdir(struct registers *regs) {
-  char *user_path = (char *)regs->rdi;
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, user_path, sizeof(path));
-  if (rc != 0) {
-    regs->rax = (uint64_t)rc;
-    return;
-  }
-
-  thread_t *t = get_current_thread();
-  const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
-  char full_path[MAX_FILENAME_LEN];
-  int path_rc = canonicalize_path(cwd,path,full_path,sizeof(full_path));
-  if (path_rc) { regs->rax = path_rc; return; }
-
-  char parent_path[MAX_FILENAME_LEN];
-  char child_name[MAX_FILENAME_LEN];
-  char *last_slash = strrchr(full_path, '/');
-  if (!last_slash || last_slash == full_path) {
-    strncpy(parent_path, "/", sizeof(parent_path) - 1);
-    strncpy(child_name, last_slash ? last_slash + 1 : full_path, sizeof(child_name) - 1);
-  } else {
-    size_t plen = last_slash - full_path;
-    strncpy(parent_path, full_path, plen);
-    parent_path[plen] = '\0';
-    strncpy(child_name, last_slash + 1, sizeof(child_name) - 1);
-  }
-  parent_path[sizeof(parent_path) - 1] = '\0';
-  child_name[sizeof(child_name) - 1] = '\0';
-
-  vfs_node_t *parent_node = vfs_resolve_path(vfs_root, parent_path);
-  if (!parent_node) {
-    regs->rax = -ENOENT;
-    return;
-  }
-  int ac = vfs_check_parent_write(parent_node);
-  if (ac != 0) {
-    regs->rax = (uint64_t)ac;
-    return;
-  }
-
-  regs->rax = vfs_rmdir(parent_node, child_name, 0);
+static void sys_unlink(struct registers *r) {
+  bool at = r->rax == SYS_UNLINKAT;
+  int flags = at ? (int)r->rdx : r->rax == SYS_RMDIR ? AT_REMOVEDIR : 0;
+  if (flags & ~AT_REMOVEDIR) { r->rax = -EINVAL; return; }
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &p);
+  if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
+  if (!p.parent) { r->rax = -EBUSY; return; }
+  r->rax = flags & AT_REMOVEDIR ? vfs_rmdir(p.parent, p.name, 0) : vfs_remove(p.parent, p.name);
 }
 
 static void sys_socket(struct registers *regs) {
@@ -1315,17 +1158,16 @@ static void sys_umask(struct registers *regs) {
   regs->rax = old;
 }
 
-static void sys_chmod(struct registers *regs) {
-  const char *user_path = (const char *)regs->rdi;
-  uint32_t mode = (uint32_t)regs->rsi & 0777;
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_path(user_path, path, sizeof(path));
-  if (rc != 0) { regs->rax = (uint64_t)rc; return; }
-  vfs_node_t *node = resolve_for_thread(path);
-  if (!node) { regs->rax = -ENOENT; return; }
+static void sys_chmod(struct registers *r) {
+  bool at = r->rax == SYS_FCHMODAT;
+  if (at && ((int)r->r10 & ~AT_SYMLINK_NOFOLLOW)) { r->rax = -EINVAL; return; }
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &p);
+  if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
   thread_t *t = get_current_thread();
-  if (t->euid != 0 && t->euid != node->uid) { regs->rax = -EPERM; return; }
-  regs->rax = kyrofs_setattr(node,node->uid,node->gid,mode);
+  if (t->euid && t->euid != p.node->uid) { r->rax = -EPERM; return; }
+  r->rax = kyrofs_setattr(p.node, p.node->uid, p.node->gid, (at ? r->rdx : r->rsi) & 0777);
 }
 
 static void sys_fchmod(struct registers *regs) {
@@ -1342,18 +1184,17 @@ static void sys_fchmod(struct registers *regs) {
   regs->rax = kyrofs_setattr(node,node->uid,node->gid,mode);
 }
 
-static void sys_chown(struct registers *regs) {
-  const char *user_path = (const char *)regs->rdi;
-  uint32_t uid = (uint32_t)regs->rsi;
-  uint32_t gid = (uint32_t)regs->rdx;
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_path(user_path, path, sizeof(path));
-  if (rc != 0) { regs->rax = (uint64_t)rc; return; }
-  thread_t *t = get_current_thread();
-  if (t->euid != 0) { regs->rax = -EPERM; return; } // no setuid binaries yet
-  vfs_node_t *node = resolve_for_thread(path);
-  if (!node) { regs->rax = -ENOENT; return; }
-  regs->rax = kyrofs_setattr(node,uid,gid,node->mode);
+static void sys_chown(struct registers *r) {
+  bool at = r->rax == SYS_FCHOWNAT;
+  if (at && ((int)r->r8 & ~AT_SYMLINK_NOFOLLOW)) { r->rax = -EINVAL; return; }
+  if (get_current_thread()->euid) { r->rax = -EPERM; return; }
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &p);
+  if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
+  uint32_t uid = at ? r->rdx : r->rsi, gid = at ? r->r10 : r->rdx;
+  r->rax = kyrofs_setattr(p.node, uid == UINT32_MAX ? p.node->uid : uid,
+                          gid == UINT32_MAX ? p.node->gid : gid, p.node->mode);
 }
 
 static void sys_fchown(struct registers *regs) {
@@ -2269,23 +2110,22 @@ void sys_pci_list(struct registers *regs) {
   regs->rax = count;
 }
 
-#include "posix_io.h"
 static void sys_getppid(struct registers *r) {
   r->rax = get_current_thread()->parent_id;
 }
 
 static void sys_access(struct registers *r) {
-  char path[MAX_FILENAME_LEN];
-  int rc = copy_user_string(path, (const char *)r->rdi, sizeof(path));
-  if (rc) { r->rax = rc; return; }
-  if (r->rsi & ~7ULL) { r->rax = -EINVAL; return; }
-  vfs_node_t *node = *path ? resolve_for_thread(path) : NULL;
-  if (!node) { r->rax = -ENOENT; return; }
-  thread_t *t = get_current_thread();
-  unsigned shift = t->uid == node->uid ? 6 : t->gid == node->gid ? 3 : 0;
-  unsigned bits = (node->mode >> shift) & 7;
-  if (!t->uid) bits = (node->flags & VFS_DIRECTORY) || (node->mode & 0111) ? 7 : 6;
-  r->rax = (bits & r->rsi) == r->rsi ? 0 : -EACCES;
+  bool at = r->rax == SYS_FACCESSAT;
+  int flags = at ? r->r10 : 0, mode = at ? r->rdx : r->rsi;
+  if ((flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) || (mode & ~7)) {
+    r->rax = -EINVAL; return;
+  }
+  bool real = !(flags & AT_EACCESS);
+  at_path_t p;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     real, false, &p);
+  if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
+  r->rax = access_as(p.node, mode, real);
 }
 
 static int64_t rtc_seconds(void) {
@@ -2433,7 +2273,7 @@ static void sys_positional_io(struct registers *r) {
   if (writing ? validate_user_pointer(buf, r->rdx) : validate_user_write(buf, r->rdx)) {
     r->rax = -EFAULT; return;
   }
-  r->rax = writing ? vfs_write(node, r->r10, r->rdx, buf) : vfs_read(node, r->r10, r->rdx, buf);
+  r->rax = file_io(f, writing, r->r10, r->rdx, buf);
   if (writing && !r->rax) r->rax = -EIO;
 }
 
@@ -2485,16 +2325,16 @@ static void sys_truncate(struct registers *r) {
 }
 
 static void sys_rename(struct registers *r) {
-  char src[MAX_FILENAME_LEN], dst[MAX_FILENAME_LEN], tmp[MAX_FILENAME_LEN];
-  const char *cwd = get_current_thread()->cwd;
-  for (int i = 0; i < 2; i++) {
-    int rc = copy_user_string(tmp,(void *)(i ? r->rsi : r->rdi),sizeof(tmp));
-    if (rc || !*tmp) { r->rax = rc ? rc : -ENOENT; return; }
-    if (tmp[strlen(tmp)-1] == '/') { r->rax = -ENOTDIR; return; }
-    rc = canonicalize_path(cwd,tmp,i ? dst : src,sizeof(tmp));
-    if (rc) { r->rax = rc; return; }
-  }
-  r->rax = kyrofs_rename(src,dst);
+  bool at = r->rax == SYS_RENAMEAT;
+  at_path_t src, dst;
+  int rc = lookup_at(at ? (int)r->rdi : AT_FDCWD, (void *)(at ? r->rsi : r->rdi),
+                     false, false, &src);
+  if (rc || !src.node) { r->rax = rc ? rc : -ENOENT; return; }
+  rc = lookup_at(at ? (int)r->rdx : AT_FDCWD, (void *)(at ? r->r10 : r->rsi),
+                 false, false, &dst);
+  if (rc) { r->rax = rc; return; }
+  if (src.trailing || dst.trailing) { r->rax = -ENOTDIR; return; }
+  r->rax = kyrofs_renameat(src.parent, src.name, dst.parent, dst.name);
 }
 
 static void sys_vector_io(struct registers *r) {
@@ -2538,7 +2378,7 @@ void syscall_init() {
   syscall_table[SYS_MKDIR] = sys_mkdir;
   syscall_table[SYS_READDIR] = sys_readdir;
   syscall_table[SYS_UNLINK] = sys_unlink;
-  syscall_table[SYS_RMDIR] = sys_rmdir; // New syscall
+  syscall_table[SYS_RMDIR] = sys_unlink; // New syscall
   // syscall_table[SYS_CREATE] = sys_create; // Removed, functionality in
   // sys_open
   syscall_table[SYS_SOCKET] = sys_socket;
@@ -2604,6 +2444,14 @@ void syscall_init() {
   syscall_table[SYS_FTRUNCATE] = sys_truncate;
   syscall_table[SYS_READV] = sys_vector_io;
   syscall_table[SYS_WRITEV] = sys_vector_io;
+  syscall_table[SYS_OPENAT] = sys_open;
+  syscall_table[SYS_FSTATAT] = sys_stat;
+  syscall_table[SYS_MKDIRAT] = sys_mkdir;
+  syscall_table[SYS_UNLINKAT] = sys_unlink;
+  syscall_table[SYS_RENAMEAT] = sys_rename;
+  syscall_table[SYS_FACCESSAT] = sys_access;
+  syscall_table[SYS_FCHMODAT] = sys_chmod;
+  syscall_table[SYS_FCHOWNAT] = sys_chown;
   syscall_table[SYS_PIPE] = sys_pipe;
   syscall_table[SYS_MMAP] = sys_mmap;
   syscall_table[SYS_MPROTECT] = sys_mprotect;

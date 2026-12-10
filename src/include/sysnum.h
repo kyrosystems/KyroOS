@@ -100,8 +100,16 @@
 #define SYS_FTRUNCATE 90
 #define SYS_READV 91
 #define SYS_WRITEV 92
+#define SYS_OPENAT 93
+#define SYS_FSTATAT 94
+#define SYS_MKDIRAT 95
+#define SYS_UNLINKAT 96
+#define SYS_RENAMEAT 97
+#define SYS_FACCESSAT 98
+#define SYS_FCHMODAT 99
+#define SYS_FCHOWNAT 100
 
-#define KYROOS_NR_SYSCALLS 93
+#define KYROOS_NR_SYSCALLS 101
 
 /* impl flags: 1 = fully implemented, 0 = partial/not implemented */
 #define SYS_EXIT_IMPL 1
@@ -197,5 +205,13 @@
 #define SYS_FTRUNCATE_IMPL 0
 #define SYS_READV_IMPL 0
 #define SYS_WRITEV_IMPL 0
+#define SYS_OPENAT_IMPL 0
+#define SYS_FSTATAT_IMPL 0
+#define SYS_MKDIRAT_IMPL 0
+#define SYS_UNLINKAT_IMPL 0
+#define SYS_RENAMEAT_IMPL 0
+#define SYS_FACCESSAT_IMPL 0
+#define SYS_FCHMODAT_IMPL 0
+#define SYS_FCHOWNAT_IMPL 0
 
 #endif /* SYSNUM_H */

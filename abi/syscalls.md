@@ -99,5 +99,13 @@ and returns `-1`.
 | 90 | `ftruncate` | `int` | `int fd, long length` | - | partial | RAM KyroFS regular files |
 | 91 | `readv` | `long` | `int fd, const struct iovec* iov, int count` | - | partial | File descriptors, 16 vectors and 1 MiB maximum |
 | 92 | `writev` | `long` | `int fd, const struct iovec* iov, int count` | - | partial | File descriptors, 16 vectors and 1 MiB maximum |
+| 93 | `openat` | `int` | `int dirfd, const char* path, int flags, uint32_t mode` | - | partial | Directory-relative open with optional creation mode and O_DIRECTORY |
+| 94 | `fstatat` | `int` | `int dirfd, const char* path, struct stat* st, int flags` | - | partial | AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH on VFS nodes |
+| 95 | `mkdirat` | `int` | `int dirfd, const char* path, uint32_t mode` | - | partial | KyroFS creation mode filtered by umask |
+| 96 | `unlinkat` | `int` | `int dirfd, const char* path, int flags` | - | partial | AT_REMOVEDIR for empty directories |
+| 97 | `renameat` | `int` | `int srcfd, const char* from, int dstfd, const char* to` | - | partial | Independent directory descriptors for regular files on live KyroFS |
+| 98 | `faccessat` | `int` | `int dirfd, const char* path, int mode, int flags` | - | partial | Real credentials by default or AT_EACCESS |
+| 99 | `fchmodat` | `int` | `int dirfd, const char* path, uint32_t mode, int flags` | - | partial | Owner or root, rwx permission bits |
+| 100 | `fchownat` | `int` | `int dirfd, const char* path, uint32_t uid, uint32_t gid, int flags` | - | partial | Root only, UINT32_MAX leaves the corresponding ID unchanged |
 
 Statuses: `yes` = implemented and covered by tests; `partial` = implemented with documented gaps; `no` = reserved number, planned work (never reallocate).

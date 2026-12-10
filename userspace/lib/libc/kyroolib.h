@@ -377,6 +377,37 @@ int puts(const char *s);
 static inline int open(const char *path, int flags) {
   return (int)syscall(SYS_OPEN, (uint64_t)path, (uint64_t)flags, 0);
 }
+static inline int openat(int dirfd, const char *path, int flags, ...) {
+  int mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = va_arg(ap, int);
+    va_end(ap);
+  }
+  return (int)_sys(SYS_OPENAT, dirfd, (long)path, flags, mode, 0, 0);
+}
+static inline int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
+  return (int)_sys(SYS_FSTATAT, dirfd, (long)path, (long)st, flags, 0, 0);
+}
+static inline int mkdirat(int dirfd, const char *path, uint32_t mode) {
+  return (int)_sys(SYS_MKDIRAT, dirfd, (long)path, mode, 0, 0, 0);
+}
+static inline int unlinkat(int dirfd, const char *path, int flags) {
+  return (int)_sys(SYS_UNLINKAT, dirfd, (long)path, flags, 0, 0, 0);
+}
+static inline int renameat(int srcfd, const char *from, int dstfd, const char *to) {
+  return (int)_sys(SYS_RENAMEAT, srcfd, (long)from, dstfd, (long)to, 0, 0);
+}
+static inline int faccessat(int dirfd, const char *path, int mode, int flags) {
+  return (int)_sys(SYS_FACCESSAT, dirfd, (long)path, mode, flags, 0, 0);
+}
+static inline int fchmodat(int dirfd, const char *path, uint32_t mode, int flags) {
+  return (int)_sys(SYS_FCHMODAT, dirfd, (long)path, mode, flags, 0, 0);
+}
+static inline int fchownat(int dirfd, const char *path, uint32_t uid, uint32_t gid, int flags) {
+  return (int)_sys(SYS_FCHOWNAT, dirfd, (long)path, uid, gid, flags, 0);
+}
 static inline int close(int fd) {
   return (int)syscall(SYS_CLOSE, (uint64_t)fd, 0, 0);
 }
