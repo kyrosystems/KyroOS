@@ -8,10 +8,39 @@ bool valid_id(const char *s) {
     return true;
 }
 
+// Returns one ID, zero at end of list or -1 for an invalid component.
+int next_dependency(const char **cursor, char id[49]) {
+    const char *s = *cursor;
+    if (!*s) return 0;
+    const char *end = strchr(s,',');
+    if (end && !end[1]) return -1;
+    size_t n = end ? (size_t)(end-s) : strlen(s);
+    if (!n || n > 48) return -1;
+    memcpy(id,s,n);
+    id[n] = 0;
+    *cursor = s+n+(end != NULL);
+    return valid_id(id) ? 1 : -1;
+}
+
+static bool valid_dependencies(const package_t *p) {
+    char id[49], previous[49];
+    const char *cursor = p->depends;
+    while (*cursor) {
+        const char *start = cursor;
+        if (next_dependency(&cursor,id) != 1 || !strcmp(id,p->id)) return false;
+        const char *scan = p->depends;
+        while (scan < start) {
+            if (next_dependency(&scan,previous) != 1 || !strcmp(id,previous)) return false;
+        }
+    }
+    return true;
+}
+
 int parse_manifest(char *s, package_t *p) {
-    const char *keys[] = {"id","version","type","source","sha256"};
-    char *fields[] = {p->id,p->version,p->type,p->source,p->hash};
-    const size_t caps[] = {sizeof(p->id),sizeof(p->version),sizeof(p->type),sizeof(p->source),sizeof(p->hash)};
+    p->depends[0] = 0;
+    const char *keys[] = {"id","version","type","source","sha256","depends"};
+    char *fields[] = {p->id,p->version,p->type,p->source,p->hash,p->depends};
+    const size_t caps[] = {sizeof(p->id),sizeof(p->version),sizeof(p->type),sizeof(p->source),sizeof(p->hash),sizeof(p->depends)};
     unsigned mask = 0;
     while (*s) {
         char *line = s;
@@ -22,13 +51,13 @@ int parse_manifest(char *s, package_t *p) {
         if (!v) return 1;
         *v++ = 0;
         int i = 0;
-        while (i < 5 && strcmp(line,keys[i])) i++;
-        if (i == 5 || (mask & (1u<<i)) || !*v || strlen(v) >= caps[i]) return 1;
+        while (i < 6 && strcmp(line,keys[i])) i++;
+        if (i == 6 || (mask & (1u<<i)) || !*v || strlen(v) >= caps[i]) return 1;
         for (char *q = v; *q; q++) if (*q < 33 || *q > 126) return 1;
         strcpy(fields[i],v);
         mask |= 1u<<i;
     }
-    if (mask != 31 || !valid_id(p->id) || !valid_id(p->version) ||
+    if ((mask & 31) != 31 || !valid_dependencies(p) || !valid_id(p->id) || !valid_id(p->version) ||
         (strcmp(p->type,"bin") && strcmp(p->type,"module")) || strlen(p->hash) != 64) return 1;
     for (int i = 0; i < 64; i++) if (!strchr("0123456789abcdef",p->hash[i])) return 1;
     if (p->source[0] == '/') return strstr(p->source,"..") != NULL;

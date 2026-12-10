@@ -10,11 +10,12 @@
 #define MAX_INDEX 128
 
 typedef struct {
-    char id[49], version[32], type[8], source[224], hash[65];
+    char id[49], version[32], type[8], source[224], hash[65], depends[192];
 } package_t;
 
 int parse_manifest(char *text, package_t *p);
 bool valid_id(const char *id);
+int next_dependency(const char **cursor, char id[49]);
 int read_package(const char *path, package_t *p);
 int lookup_package(const char *base, const char *id, package_t *p);
 void destination(const package_t *p, char *out);

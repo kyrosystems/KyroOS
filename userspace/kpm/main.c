@@ -31,6 +31,7 @@ int main(int argc, char **argv) {
         package_t p;
         if (lookup_package(REPO,id,&p)) return 1;
         printf("%s %s [%s]\n%s\nSHA256 %s\n",p.id,p.version,p.type,p.source,p.hash);
+        if (*p.depends) printf("Depends: %s\n",p.depends);
         return 0;
     }
     if (!strcmp(cmd,"verify")) return remove_package(id,true);

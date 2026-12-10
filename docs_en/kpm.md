@@ -17,7 +17,7 @@ kpm remove kyro-demo
 
 ## Publish a catalog entry
 
-Use five unique ASCII fields, up to 512 bytes total. Hash the exact payload with `sha256sum`. Example manifest
+Use five required ASCII fields and an optional `depends` field, up to 512 bytes total. Each field must be unique. Hash the exact payload with `sha256sum`. Example manifest
 
 ```ini
 id=kyro-demo
@@ -31,9 +31,25 @@ Use an ID of up to 48 characters from letters, digits, dot, underscore or hyphen
 
 Validate with `python3 tools/kpm_repo.py /path/to/manifests`. To embed that checkout run `make all KPM_REPO=/path/to/manifests`. The default is `packages/manifests`. Boot imports the snapshot into `/etc/kpm`. To refresh one entry use `kpm update MANIFEST_URL SHA256` with the **manifest digest obtained separately from a trusted source**. Installation verifies the payload against the manifest. See [transport security](tls_https_status.md).
 
+## Dependencies and rollback
+
+Add one optional line to a local `.kpm` file or a catalog built by [kpm_repo.py](../tools/kpm_repo.py).
+
+```ini
+depends=gunzip,helper
+```
+
+Use up to 191 ASCII bytes for the comma-separated list of package IDs, without spaces, duplicates, empty entries or the package’s own ID. Existing five-field manifests remain compatible. In a new [stable registry](https://github.com/kyrosystems/kpm-stable) JSON manifest use `"depends": ["gunzip", "helper"]`. The compiler checks that referenced names exist and that the latest releases are acyclic. A legacy guest that only knows five fields rejects a catalog containing this extension.
+
+Run `kpm show ID` to see direct dependencies. For `install` or `upgrade`, KPM follows installed records first, verifies their payloads, and looks up missing packages in `/etc/kpm`. It checks up to 128 distinct packages including the root. Cycles or missing manifests stop installation before any payload is written. Shared dependencies are installed once. An upgrade only changes the selected package. Existing dependencies satisfy references by name, regardless of version.
+
+KPM installs dependencies before their parent. A failed operation attempts to remove newly installed packages in reverse order. Check any `rollback incomplete` message and inspect `kpm list`. Removal refuses a dependency referenced by an installed package. Remove its dependents first. Unused dependencies stay installed until explicitly removed. `kpm verify ID` checks the named payload.
+
+Use `python3 tests/console_smoke.py --network` on a fresh ISO to exercise a shared dependency, cycles, missing entries, rollback, protected removal and the [gunzip port](../ports/gunzip/README.md). The test serves a temporary catalog from the host. It does not publish to the central registry.
+
 ## Recovery and limits
 
-`kpm install /tmp/example.kpm` accepts a local manifest. Legacy `.kpkg` archives are unsupported by the new installer. Keep the payload separate and create a manifest for each executable. `upgrade` applies the selected manifest even if its version is older. It checks the existing file before writing. `verify` and `remove` read `/var/lib/kpm/ID.kpm`. Removal refuses to delete changed files. Live state disappears on reboot. There is no dependency solver, automatic signing, transaction journal or simultaneous writer support.
+`kpm install /tmp/example.kpm` accepts a local manifest. Legacy `.kpkg` archives are unsupported by the new installer. Keep the payload separate and create a manifest for each executable. `upgrade` applies the selected manifest even if its version is older. It checks the existing file before writing. `verify` and `remove` read `/var/lib/kpm/ID.kpm`. Removal refuses to delete changed files. Live state disappears on reboot. Version constraints, automatic signing, crash recovery and simultaneous writers remain unsupported.
 
 
 ## Refresh multiple entries

@@ -259,6 +259,8 @@ def run(args, disk=None, phase='live'):
             wait_log('kpm: installed netdemo', 20)
             enter('netdemo')
             wait_log('KPM-HTTP-OK', 5)
+            from kpm_scenarios import exercise_packages
+            exercise_packages(blobs, url, enter, wait_log)
             if args.ports:
                 records = []
                 for ext in args.port_markers:

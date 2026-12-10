@@ -20,6 +20,12 @@ def validate(file):
         if key in fields or not sep or not re.fullmatch('[!-~]+', value):
             raise ValueError(f'{file}: invalid or duplicate field {key}')
         fields[key] = value
+    if 'depends' in fields:
+        deps = fields.pop('depends')
+        ids = deps.split(',')
+        if (len(deps) > 191 or len(ids) != len(set(ids)) or fields.get('id') in ids or
+                any('..' in d or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,47}', d) for d in ids)):
+            raise ValueError(f'{file}: invalid dependencies')
     if set(fields) != {'id','version','type','source','sha256'}:
         raise ValueError(f'{file}: expected id, version, type, source, sha256')
     for key, limit in [('id',48), ('version',31)]:
