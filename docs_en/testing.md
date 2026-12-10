@@ -27,3 +27,17 @@ Network mode checks duplicate-ID rejection before publication, a two-entry impor
 | `python3 tests/console_smoke.py --stable` | Download the public GitHub index and sample | DHCP, DNS, catalog pin and file digest |
 
 Normal runs check Mesa GLU projection and compare gears and vkcube frames outside timing overlays. Do not run two tests with the same artifact directory concurrently. Select a specific ISO with `--iso`. Report the build ID, arguments and events preceding the first exception. Redact secrets before sharing logs.
+
+## Build 1853 checks
+
+| Command | Expected result |
+|---|---|
+| `python3 tests/console_smoke.py --persistence --kvm` | Disposable install, three disk boots, locked login and old password denial, new password login and previous checkpoint recovery |
+| `python3 tests/console_smoke.py --no-rng --kvm` | TLS stops before key exchange without VirtIO-RNG and RDRAND |
+| `python3 tests/test_dns.py` | Forged and truncated DNS replies rejected |
+| `python3 tests/test_inet.py` | IPv4 and IPv6 conversion compared with Python |
+| `python3 tests/test_lkm.py --kvm` | Wrong ABI, failed initialization and busy-module protection |
+| `python3 tests/test_gunzip.py` | Header validation, decoding and corrupt gzip streams |
+| `python3 tests/console_smoke.py --network --gpu --kvm` | Local HTTP, KPM dependencies, rollback, gunzip and six accelerated apps |
+
+Omit `--kvm` for software emulation. The `--gpu` option requires [host Vulkan support](graphics.md). The separate `--stable` scenario contacts GitHub, installs before the first update and checks catalog refresh.

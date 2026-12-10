@@ -1,6 +1,6 @@
 # KyroOS: Technical Specification
 
-Start with the [live build](build.md), [console login and tests](testing.md) and [current feature limits](limitations.md). The default session uses `/bin/sh`. Packages are installed into a temporary RAM filesystem.
+Start with the [live build](build.md), [console login and tests](testing.md) and [current feature limits](limitations.md). The default session uses `/bin/sh`. The live system is volatile. A [KyroFS v3 installation](installer.md) keeps files and packages on disk.
 
 ## 1. Introduction
 

@@ -2,7 +2,7 @@
 
 [English manual](docs_en/README.md) · [Документация на русском](docs_ru/README.md) · [ABI reference](abi/syscalls.md) · [POSIX coverage](abi/posix_matrix.md)
 
-KyroOS is an experimental x86-64 operating system with a freestanding C kernel, a small C library and a Limine live image. The default login opens a text shell. The live root lives in RAM and loses changes at reboot. Use a disposable VM and keep real disks detached.
+KyroOS is an experimental x86-64 operating system with a freestanding C kernel, a small C library and a Limine live image. The default login opens a text shell. The live root lives in RAM and loses changes at reboot. A fresh [KyroFS v3 installation](docs_en/installer.md) on a virtual IDE disk preserves files, accounts and KPM state across reboots. Use a disposable VM and keep real disks detached.
 
 [GitHub Wiki](https://github.com/kyrosystems/KyroOS/wiki) · [Первый запуск](docs_ru/first_session.md) · [First session](docs_en/first_session.md) · [Porting software](docs_en/porting_applications.md) · [Stable registry](https://github.com/kyrosystems/kpm-stable) · [TODO](TODO.md)
 
@@ -50,6 +50,7 @@ rmmod pci_info
 ```sh
 python3 tests/run_qemu_tests.py
 python3 tests/console_smoke.py --user user
+python3 tests/console_smoke.py --persistence
 python3 tests/console_smoke.py --network
 ```
 

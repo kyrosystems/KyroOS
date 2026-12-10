@@ -12,3 +12,7 @@
 | `/tmp` | Temporary files with sticky-directory protection |
 
 Normalized paths are limited to 255 bytes. Relative paths start at the calling process's working directory. The kernel handles dot components and rejects oversized paths. Regular RAM files support rename and resizing. Extending a file fills the gap with zeroes. An open file survives removal of its name until its final reference closes. See [I/O coverage](../abi/posix_matrix.md).
+
+## Installed system
+
+[After installation](installer.md) KyroFS checkpoints changes on the second IDE partition. The [recovery code](../src/kernel/kyrofs_root.inc) implements alternating banks, CRC checks and exclusions for volatile trees.
