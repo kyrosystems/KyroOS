@@ -6,6 +6,7 @@
 
 ## Первые шаги
 
+- [Первый сеанс от сборки до запуска команд](first_session.md)
 - [KyroOS: Техническая спецификация](overview.md)
 - [Сборка live-образа](build.md)
 - [Сборка для разработки](build_and_run_dev.md)
@@ -14,6 +15,7 @@
 
 ## Работа в системе
 
+- [Публикация и установка из kpm-stable](registry.md)
 - [Оболочка и скрипты](shell.md)
 - [Каталог манифестов KPM](kpm.md)
 - [Файловая система live-образа](filesystem.md)
@@ -23,6 +25,8 @@
 
 ## Программы и драйверы
 
+- [Языки с примерами](languages.md)
+- [Портирование компиляторов, Git и JDK](toolchains.md)
 - [Добавление команды](writing_applications.md)
 - [Портирование приложений на KyroOS](porting_applications.md)
 - [Пользовательские процессы](userspace.md)
@@ -42,6 +46,8 @@
 
 ## Диагностика и планы
 
+- [Диагностика по симптомам](troubleshooting.md)
+- [Задачи развития](../TODO.md)
 - [Отладка и логирование](debug.md)
 - [Kernel Panic](kernel_panics.md)
 - [Границы безопасности](security.md)

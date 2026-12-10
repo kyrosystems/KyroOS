@@ -27,6 +27,10 @@ all: libs $(APPS)
 
 libs: $(LIB_OBJS)
 
+.PHONY: sdk-objects
+sdk-objects:
+	@echo $(LIB_OBJS)
+
 %.o: %.c Makefile $(wildcard lib/libc/*.h lib/kyroos_gfx/*.h lib/libvulkan/*.h lib/libvulkan/vulkan/*.h lib/libgl/GL/*.h ../src/include/*.h)
 	@echo "Compiling $<"
 	@$(CC) $(CFLAGS) -c $< -o $@

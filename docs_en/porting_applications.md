@@ -1,40 +1,62 @@
-# Porting Applications to KyroOS
+# Porting an application to KyroOS
 
-Before changing upstream code, compare its requirements with the [interface matrix](../abi/posix_matrix.md). Check for Linux-specific syscalls, dynamic loading, shared memory and thread dependencies. Start with a static [native executable](writing_applications.md). Verify environment and file paths under both live accounts. Use [KPM](kpm.md) to distribute a verified binary.
+Start with a small, reproducible static ELF that runs as `user`, handles a failure and returns the right status. Install GCC, G++, binutils, NASM, Python 3 and rustc with the Linux x86-64 target on an x86-64 Linux host. Build the [live ISO](build.md) before the guest tests.
 
-Porting applications to KyroOS involves adapting them to its unique environment, which is significantly different from typical Linux/Unix or Windows systems. KyroOS is an experimental kernel with a limited set of system calls and a custom C library.
+## 1. Classify the port
 
-## Understanding the KyroOS Environment
+| Software | First milestone | Evidence |
+|---|---|---|
+| Codec or calculation library | Isolate pure code from files, clocks and threads | Compare known answers on the host and guest |
+| Native command | Replace startup and libc dependencies | Argument, stream, file and exit tests |
+| Runtime or interpreter | Implement the minimum operating system layer | Startup, memory management, error handling and clean exit |
+| Bytecode or scripts | Identify the interpreter and required modules | Run in a clean environment |
+| Graphical client | Separate surface creation, events, time and presentation | Capture two different frames and exit |
+| Compiler | Separate the compiler host, code target and native execution | Follow [the toolchain guide](toolchains.md) |
 
-KyroOS aims for simplicity and efficiency. Key aspects to consider:
+Inspect binary-only software with `file`, `readelf -hW` and `readelf -dW`. Even static Linux binaries may issue Linux syscalls directly. Obtain source, a compatible runtime or a separately implemented compatibility layer.
 
-*   **System Calls:** KyroOS provides a custom set of system calls. You will need to refer to `src/include/syscall.h` for the available functions and their signatures. Standard POSIX system calls are generally *not* directly available.
-*   **C Standard Library:** A subset of the C standard library is available, primarily implemented in `userspace/lib/`. Review these files to understand what functions are provided (e.g., string manipulation, memory allocation). You may need to port missing functions or implement them yourself.
-*   **Userspace Entry Point:** Applications typically start with a custom `_start` routine (see `userspace/crt0.asm`) that initializes the environment before calling `main`.
-*   **Memory Management:** Userspace applications operate within their own virtual memory space. Memory allocation (e.g., `malloc`, `free`) is handled by the KyroOS userspace library.
-*   **Toolchain:** KyroOS applications are compiled with `gcc-x86-64-linux-gnu` (or similar cross-compiler) and linked with a custom linker script (`linker.ld` in the project root) that defines the memory layout for userspace programs.
+## 2. Build small programs
 
-## Porting Process
+Run these commands at the repository root. [kyrocc.py](../tools/kyrocc.py) drives the host compilers, assembles [crt0](../userspace/crt0.asm) and uses the KyroOS [linker script](../userspace/linker.ld). It accepts a mixture of C, C++, Rust, NASM, object files and static archives. Exactly one input must provide `main`.
 
-1.  **Analyze Dependencies:** Identify all external libraries and system calls your application uses.
-    *   **System Calls:** Map existing system calls (e.g., `open`, `read`, `write`, `fork`, `exec`) to their KyroOS equivalents or determine if they need to be reimplemented or stubbed out.
-    *   **C Library Functions:** Check if all required C standard library functions are present in `userspace/lib/`. If not, you will need to port them.
-    *   **Third-party Libraries:** Most complex third-party libraries (e.g., GUI frameworks, networking stacks) will not be directly portable without significant effort, as they often depend heavily on a POSIX-compliant environment. You will likely need to port them line-by-line or find minimal alternatives.
+```sh
+python3 tools/kyrocc.py examples/ports/hello.c   -o build/ports/hello-c
+python3 tools/kyrocc.py examples/ports/hello.cpp -o build/ports/hello-cpp
+python3 tools/kyrocc.py examples/ports/hello.rs  -o build/ports/hello-rs
+python3 tools/kyrocc.py examples/ports/hello.asm -o build/ports/hello-asm
+readelf -hW build/ports/hello-c
+readelf -lW build/ports/hello-c
+nm -u build/ports/hello-c
+python3 tests/console_smoke.py --ports
+```
 
-2.  **Adjust Build System:**
-    *   **Makefile:** You will likely need a custom `Makefile` for your application that uses the `x86_64-elf-gcc` (or similar cross-compiler) and links against the KyroOS userspace library.
-    *   **Linker Script:** Ensure your application uses the correct linker script or defines its sections appropriately for the KyroOS userspace memory layout.
-    *   **Include Paths:** Ensure your compiler can find the KyroOS userspace headers (`src/include`).
+Expect ELF64, little-endian, x86-64, EXEC. Check for absence of INTERP, DYNAMIC and thread-local storage segments. `nm -u` should normally be empty. The `--ports` test serves a temporary local catalog, installs the four programs in QEMU using KPM and checks their `PORT-…-OK` messages. Nothing is published by this test.
 
-3.  **Code Modifications:**
-    *   **System Call Wrappers:** Write wrappers for any system calls that need adaptation or implement custom system call interfaces.
-    *   **Platform-Specific Code:** Replace any platform-specific code (e.g., Windows API calls, Linux-specific `ioctl`s) with KyroOS equivalents or custom implementations.
-    *   **Concurrency:** If your application uses threads or processes, adapt them to KyroOS's threading model (refer to `src/include/thread.h` and `src/kernel/thread.c`).
+## 3. Inventory the dependencies
 
-4.  **Testing and Debugging:**
-    *   **QEMU/VirtualBox:** Run your ported application within KyroOS in a virtual machine.
-    *   **Kernel Logging:** Utilize the KyroOS kernel's logging capabilities (`log.h`) for debugging issues within your application if necessary.
+Inspect headers, `nm -u libfoo.a`, direct syscall instructions, Linux-specific branches, pkg-config requests and configure scripts. Record each missing operation alongside its caller. Choose an implemented wrapper, a portable dependency, new kernel work or an explicitly disabled feature. Fail the build for missing mandatory features. A stub reporting success may conceal data loss.
 
-## Example
+Check the [POSIX matrix](../abi/posix_matrix.md). Plan for 16 descriptors, limited signals and incomplete pthreads and file mappings. Handle short reads and writes. Close redundant pipe ends after fork. A successful `execve` replaces its caller. `kyro_spawn` creates a child. Test parsing and pure functions independently on the host.
 
-For examples of userspace applications, examine the `userspace/` directory in the [KyroOS repository](https://github.com/kyrosystems/KyroOS). Applications like `init` and `shell` provide good starting points for understanding the build process and interaction with the kernel.
+## 4. Separate host tools and target code
+
+Keep a pinned upstream archive, hash, ordered patches and recorded build command. Compile table generators and other programs executed during a build for Linux. Feed generated data into the target build. Compile every runtime dependency for KyroOS. Check include and library search paths for accidental host dependencies.
+
+A small project with two source files can use `python3 tools/kyrocc.py -I include src/main.c src/parser.c -o build/parser`. A larger project may archive target objects with `ar rcs build/libparser.a build/parser.o` and pass that archive alongside its entry point. Use explicit pointer ownership, fixed-width numbers and buffer lengths across language boundaries.
+
+## 5. Validate in the guest
+
+Cover empty input, quoted arguments, long paths, missing files, denied access and exhausted resources. Repeat with redirection and a pipe. Launch several times and check for descriptor leaks. Use [KPM](kpm.md) to install a standalone program. Built-in C commands can instead live at `userspace/NAME/main.c` and enter the next full build. Output under `build/ports` stays outside the ISO.
+
+| Symptom | Inspect |
+|---|---|
+| `__stack_chk_fail` | An input object inherited host stack protection |
+| `__cxa_*`, `_Unwind_*`, `rust_eh_personality` | C++ exception, panic and runtime dependencies |
+| `ENOEXEC` | ELF type, architecture, program segments, interpreter path and shebang |
+| `EACCES` | Identity, execute permissions and path |
+| Blocking read | Remaining write descriptors, terminal input or missing timeout |
+| Page fault at entry | Match RIP to `addr2line -f -e build/ports/hello-c ADDRESS`, check alignment and stack |
+
+## 6. Release
+
+Record license, source revision, patches, tool versions and test results. Publish the exact file separately and add its version manifest to [kpm-stable](https://github.com/kyrosystems/kpm-stable). Bump the version when the file changes. Test `kpm verify`, execution as an ordinary user and removal in a fresh image. Continue with [language recipes](languages.md), [compilers](toolchains.md) and [publishing](registry.md).

@@ -1,23 +1,35 @@
-# KyroOS Carbon
+# KyroOS Carbon · Documentation
 
-[Русское руководство](../docs_ru/README.md) · [English handbook](../docs_en/README.md) · [ABI](../abi/syscalls.md) · [POSIX](../abi/posix_matrix.md)
+[Русский справочник](../docs_ru/README.md) · [English handbook](../docs_en/README.md) · [Исходники и сборка](../README.md) · [KPM stable](https://github.com/kyrosystems/kpm-stable)
 
-## Быстрый старт
+KyroOS — экспериментальная x86-64 ОС с ядром на C, загрузчиком Limine и текстовым входом. Документация описывает ветку **dev**, сборку 1848. Для первого опыта выбери QEMU без физических дисков. Содержимое live-корня хранится в ОЗУ.
 
-Собери live-образ по [инструкции](../docs_ru/build.md). Войди как `user` без пароля и запусти `posixcheck`. Для проверки графики выполни `gears`, затем нажми Q. Изменения в live-системе исчезают после перезапуска.
+## С чего начать
 
-- [Оболочка и скрипты](../docs_ru/shell.md)
-- [Установка программ и выпуск каталога KPM](../docs_ru/kpm.md)
-- [Разработка и загрузка модулей](../docs_ru/lkm.md)
-- [Сеть IPv4](../docs_ru/networking.md) и [ограничения HTTPS](../docs_ru/tls_https_status.md)
-- [Тесты в QEMU](../docs_ru/testing.md) и [текущие ограничения](../docs_ru/limitations.md)
+| Задача | Руководства |
+|---|---|
+| Первый запуск | [Пошаговая инструкция](../docs_ru/first_session.md) · [Сборка](../docs_ru/build.md) · [Установка в ВМ](../docs_ru/installer.md) |
+| Консоль и программы | [Скрипты](../docs_ru/shell.md) · [Файловая система](../docs_ru/filesystem.md) · [Сеть](../docs_ru/networking.md) |
+| Управление пакетами | [Команды KPM](../docs_ru/kpm.md) · [Публикация в stable](../docs_ru/registry.md) · [Безопасность TLS](../docs_ru/tls_https_status.md) |
+| Разработка приложений | [Первая команда](../docs_ru/writing_applications.md) · [Портирование](../docs_ru/porting_applications.md) · [C, C++, Rust, NASM](../docs_ru/languages.md) |
+| Разработка платформы | [Компиляторы и JDK](../docs_ru/toolchains.md) · [Загрузка модулей](../docs_ru/lkm.md) · [Внутреннее устройство ядра](../docs_ru/kernel.md) |
+| Графика | [KyroVK, GL и Mesa GLU](../docs_ru/graphics.md) · [Графические приложения](../docs_ru/graphics_applications.md) · [Ошибки вывода](../docs_ru/graphics_guide.md) |
+| Поиск проблемы | [Диагностика по симптомам](../docs_ru/troubleshooting.md) · [Тесты](../docs_ru/testing.md) · [Паника ядра](../docs_ru/kernel_panics.md) |
+| Состояние системы | [Ограничения](../docs_ru/limitations.md) · [POSIX](../abi/posix_matrix.md) · [ABI](../abi/syscalls.md) · [План развития](../TODO.md) |
 
-## Quick start
+## English quick links
 
-[Build the live ISO](../docs_en/build.md) and log in as `user` with an empty password. Run `posixcheck` and `gears`. Press Q to return to the console. Live changes disappear after reboot.
+The handbook follows the **dev** branch, build 1848. Start with a disposable x86-64 VM. RAM-root changes disappear after a reboot.
 
-- [Shell and scripts](../docs_en/shell.md)
-- [Package installation and catalog publishing](../docs_en/kpm.md)
-- [Building and loading modules](../docs_en/lkm.md)
-- [IPv4 networking](../docs_en/networking.md) and [HTTPS trust](../docs_en/tls_https_status.md)
-- [QEMU tests](../docs_en/testing.md) and [current limits](../docs_en/limitations.md)
+- [First session](../docs_en/first_session.md), [building the ISO](../docs_en/build.md) and [disk installation](../docs_en/installer.md)
+- [Shell](../docs_en/shell.md), [files](../docs_en/filesystem.md), [IPv4](../docs_en/networking.md) and [TLS trust](../docs_en/tls_https_status.md)
+- [KPM commands](../docs_en/kpm.md) and [stable registry publishing](../docs_en/registry.md)
+- [Application ports](../docs_en/porting_applications.md), [language examples](../docs_en/languages.md) and [toolchains](../docs_en/toolchains.md)
+- [KyroVK presentation](../docs_en/graphics.md), [graphics clients](../docs_en/graphics_applications.md) and [native kernel modules](../docs_en/lkm.md)
+- [Tests](../docs_en/testing.md), [troubleshooting](../docs_en/troubleshooting.md), [security](../docs_en/security.md) and [known limits](../docs_en/limitations.md)
+
+## Проверено в QEMU · Tested in QEMU
+
+В сборке 1848 проверены холодная загрузка установленной ОС через BIOS и UEFI, 10 тестов ядра, 70 проверок программы posixcheck, получение пакета из публичного каталога и вывод двух графических сцен. Эти проверки покрывают отдельные сценарии. Полная совместимость POSIX, GNU Bash, аппаратный Vulkan и проверка подлинности сервера TLS остаются открытыми задачами.
+
+![KyroOS gears, QEMU 1280×800](../docs_assets/gears.png)

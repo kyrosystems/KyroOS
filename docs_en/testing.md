@@ -15,3 +15,15 @@ The console test logs in through QMP, runs `posixcheck`, exercises script argume
 Inspect `build/test/console/std/serial.log`, `gears0.ppm` and `gears1.ppm`. Variants use `-user` and `-uefi` suffixes. Use `--trace` to capture exceptions. `desktop_smoke.py` expects a separate historical desktop configuration.
 
 Network mode checks duplicate-ID rejection before publication, a two-entry import and a corrupt payload. Frame comparison excludes the top 48 rows containing the timing display.
+
+## Choosing a test
+
+| Host command | Coverage | First diagnostics |
+|---|---|---|
+| `python3 tests/console_smoke.py --ports` | Compile, install and run C, C++, Rust and NASM | Host compilers, NASM and serial PORT markers |
+| `python3 tests/console_smoke.py --installer` | Fresh temporary disk, installation and boot with no ISO | Check install then cold logs |
+| `python3 tests/console_smoke.py --bench` | Render 24 gears frames | Resolution, ISO number and fps_x100 |
+| `python3 tests/test_tls.py` | Local OpenSSL and malformed records | TLS 1.3 support and openssl |
+| `python3 tests/console_smoke.py --stable` | Download the public GitHub index and sample | DHCP, DNS, catalog pin and file digest |
+
+Normal runs check Mesa GLU projection and compare gears and vkcube frames outside timing overlays. Do not run two tests with the same artifact directory concurrently. Select a specific ISO with `--iso`. Report the build ID, arguments and events preceding the first exception. Redact secrets before sharing logs.

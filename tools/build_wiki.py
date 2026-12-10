@@ -6,6 +6,8 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/wiki'
+WIKI = 'https://github.com/kyrosystems/KyroOS/wiki/'
+RAW = 'https://raw.githubusercontent.com/kyrosystems/KyroOS/dev/'
 SOURCE = 'https://github.com/kyrosystems/KyroOS/blob/dev/'
 LINK = re.compile(r'(\]\()([^ )]+)(\))')
 
@@ -13,6 +15,8 @@ LINK = re.compile(r'(\]\()([^ )]+)(\))')
 def pages():
     result = {ROOT / 'wiki/Home.md': 'Home', ROOT / 'README.md': 'Project',
               ROOT / 'abi/syscalls.md': 'ABI', ROOT / 'abi/posix_matrix.md': 'POSIX'}
+    result.update({ROOT/'TODO.md':'TODO',ROOT/'THIRD_PARTY.md':'Notices',
+                   ROOT/'wiki/_Sidebar.md':'_Sidebar',ROOT/'wiki/_Footer.md':'_Footer'})
     for lang in ('en', 'ru'):
         for p in sorted((ROOT / ('docs_' + lang)).glob('*.md')):
             name = 'Handbook' if p.stem == 'README' else p.stem.replace('_', '-')
@@ -30,9 +34,23 @@ def render(p, names):
         relative = dest.relative_to(ROOT)
         if not dest.exists():
             raise ValueError(f'Broken link in {p.name}: {url}')
-        target = names.get(dest) or SOURCE + quote(relative.as_posix())
+        if dest in names:
+            target = WIKI + names[dest]
+        else:
+            base = RAW if dest.suffix == '.png' else SOURCE
+            target = base + quote(relative.as_posix())
         return m[1] + target + sep + fragment + m[3]
-    return LINK.sub(link, p.read_text(encoding='utf-8'))
+    text = LINK.sub(link, p.read_text(encoding='utf-8'))
+    if p.parent.name in ('docs_ru','docs_en'):
+        other = 'en' if p.parent.name == 'docs_ru' else 'ru'
+        translated = ROOT / ('docs_'+other) / p.name
+        nav = f'[Home]({WIKI}Home)'
+        if translated in names:
+            language = 'English' if other == 'en' else 'Русский'
+            nav += f' · [{language}]({WIKI}{names[translated]})'
+        nav += f' · [Source]({SOURCE}{p.relative_to(ROOT).as_posix()})'
+        text = nav + '\n\n' + text
+    return text
 
 
 def main():

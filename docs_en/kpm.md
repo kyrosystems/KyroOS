@@ -39,3 +39,7 @@ Validate with `python3 tools/kpm_repo.py /path/to/manifests`. To embed that chec
 Run `python3 tools/kpm_repo.py packages/manifests --catalog build/catalog.kpmidx` from the project root. Host the resulting file separately from the manifest checkout. Deliver its printed SHA-256 through a trusted channel. Run `kpm update URL SHA256` as root with that URL and digest. Search for an ID before installing it.
 
 A catalog starts with ASCII `KPM1` and LF. Each record contains a two-byte unsigned little-endian length and the original manifest bytes. The limit is 128 entries per download. The client verifies the entire digest, checks syntax and duplicate IDs, then stages all entries before publishing them by rename. IDs omitted from an update remain searchable. A failed rename can leave a partly refreshed catalog. Retry the pinned update. No payloads are present in the catalog.
+
+## Stable source
+
+On builds 1847 and later, `kpm source` shows the catalog and built-in SHA-256. `kpm update` uses this pin. Supply a separately trusted new digest with `kpm update SHA256`. The [publishing walkthrough](registry.md) covers JSON, CI and a guest install from GitHub. The offline `kyro-demo` and public `kyro-script-demo` use distinct names.

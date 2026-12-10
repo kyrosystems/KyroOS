@@ -4,6 +4,8 @@
 
 KyroOS is an experimental x86-64 operating system with a freestanding C kernel, a small C library and a Limine live image. The default login opens a text shell. The live root lives in RAM and loses changes at reboot. Use a disposable VM and keep real disks detached.
 
+[GitHub Wiki](https://github.com/kyrosystems/KyroOS/wiki) · [Первый запуск](docs_ru/first_session.md) · [First session](docs_en/first_session.md) · [Porting software](docs_en/porting_applications.md) · [Stable registry](https://github.com/kyrosystems/kpm-stable) · [TODO](TODO.md)
+
 ## Build and boot
 
 Use GNU Make, GCC for x86-64, GNU ld, NASM, Python 3, xorriso and QEMU with SDL. The repository includes Limine. Run these commands from the repository root.
@@ -26,7 +28,7 @@ ifconfig
 gears
 ```
 
-Press Q or Esc to close the animated gears. The renderer is [KyroOS libGL](userspace/lib/libgl/gl.c). The `bash` command runs the [supported script subset](docs_en/shell.md). GNU Bash and upstream Mesa remain porting projects.
+Press Q or Esc to close the animated gears. The renderer is [KyroOS libGL](userspace/lib/libgl/gl.c). The `bash` command runs the [supported script subset](docs_en/shell.md). Mesa GLU projection utilities are ported. GNU Bash, Mesa Gallium and hardware Vulkan remain open. Native applications present through the KyroVK CPU queue.
 
 For a root session, try [KPM](docs_en/kpm.md) and a [loadable module](docs_en/lkm.md).
 

@@ -30,7 +30,18 @@ def main():
     ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
     ap.add_argument('--bench',action='store_true',help='Only run the 24-frame gears benchmark')
     ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
+    ap.add_argument('--ports',action='store_true',help='Compile, install and run C, C++, Rust and assembly examples')
     args = ap.parse_args()
+    ports = {'c':'C','cpp':'CPP','rs':'RUST','asm':'ASM'}
+    if args.ports:
+        if args.user != 'root' or args.bench or args.installer or args.stable:
+            ap.error('--ports needs a root session without other modes')
+        args.network = True
+        import sys
+        for ext in ports:
+            subprocess.run([sys.executable,ROOT/'tools/kyrocc.py',ROOT/f'examples/ports/hello.{ext}',
+                            '-o',ROOT/f'build/ports/hello-{ext}'],check=True)
+    args.port_markers = ports
     if args.stable and (args.bench or args.installer or args.network or args.user != 'root'):
         ap.error('--stable is a standalone root check')
     if args.bench and args.installer:
@@ -224,6 +235,24 @@ def run(args, disk=None, phase='live'):
             wait_log('kpm: installed netdemo', 20)
             enter('netdemo')
             wait_log('KPM-HTTP-OK', 5)
+            if args.ports:
+                records = []
+                for ext in args.port_markers:
+                    name = 'hello-'+ext
+                    data = (ROOT/'build/ports'/name).read_bytes()
+                    blobs['/'+name] = data
+                    records.append((f'id={name}\nversion=1.0.0\ntype=bin\nsource={url}/{name}\n'
+                                    f'sha256={hashlib.sha256(data).hexdigest()}\n').encode())
+                blobs['/ports'] = catalog(records)
+                digest = hashlib.sha256(blobs['/ports']).hexdigest()
+                enter(f'kpm update {url}/ports {digest}')
+                wait_log('kpm: indexed hello-asm', 25)
+                for ext,marker in args.port_markers.items():
+                    enter('kpm install hello-'+ext)
+                    wait_log('kpm: installed hello-'+ext+' ', 20)
+                    enter('hello-'+ext)
+                    wait_log(f'PORT-{marker}-OK', 8)
+                print('PASS guest C, C++, Rust and NASM',flush=True)
         enter('gears --check')
         wait_log('Mesa GLU: projection round trip passed', 6)
         enter('gears')

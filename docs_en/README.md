@@ -6,6 +6,7 @@ Build the ISO with `make all`, start it with `make run` and log in as `user` wit
 
 ## Getting started
 
+- [First session from build to commands](first_session.md)
 - [KyroOS: Technical Specification](overview.md)
 - [Build a live image](build.md)
 - [Development builds](build_and_run_dev.md)
@@ -14,6 +15,7 @@ Build the ISO with `make all`, start it with `make run` and log in as `user` wit
 
 ## Using the system
 
+- [Publishing and installing from kpm-stable](registry.md)
 - [Shell and scripts](shell.md)
 - [KPM manifest repository](kpm.md)
 - [Live filesystem](filesystem.md)
@@ -24,6 +26,8 @@ Build the ISO with `make all`, start it with `make run` and log in as `user` wit
 
 ## Programs and drivers
 
+- [Language examples](languages.md)
+- [Porting compilers, Git and JDKs](toolchains.md)
 - [Add a command](writing_applications.md)
 - [Porting Applications to KyroOS](porting_applications.md)
 - [Userspace and process startup](userspace.md)
@@ -43,6 +47,8 @@ Build the ISO with `make all`, start it with `make run` and log in as `user` wit
 
 ## Diagnostics and roadmap
 
+- [Troubleshooting by symptom](troubleshooting.md)
+- [Development backlog in Russian](../TODO.md)
 - [Debugging and Logging](debug.md)
 - [Kernel Panic](kernel_panics.md)
 - [Security boundaries](security.md)

@@ -21,3 +21,9 @@ Run `python3 tests/console_smoke.py --bench --iso FILE.iso`. It renders 24 frame
 ## Mesa GLU projection utilities
 
 [glu.c](../userspace/lib/libgl/glu.c) uses the Mesa GLU 9.0.3 projection code. See [source notices](../THIRD_PARTY.md) for the license and archive digest. The port provides `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` and `gluPickMatrix`. Run `gears --check` to test projection, unprojection and singular matrix rejection. GLU uses the native GL implementation. Gallium, Zink and Lavapipe are still pending.
+
+## QEMU captures
+
+![gears](../docs_assets/gears.png)
+
+![vkcube](../docs_assets/vkcube.png)

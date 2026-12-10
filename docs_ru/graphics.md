@@ -21,3 +21,9 @@
 ## Перенесённая часть Mesa GLU
 
 В [glu.c](../userspace/lib/libgl/glu.c) используется код проекций Mesa GLU 9.0.3. Лицензия и хеш архива указаны в [уведомлениях](../THIRD_PARTY.md). Доступны `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` и `gluPickMatrix`. Команда `gears --check` проверяет проекцию, обратное преобразование и отказ на вырожденной матрице. Утилиты GLU работают с нативной GL. Gallium, Zink и Lavapipe пока не портированы.
+
+## Снимки из QEMU
+
+![gears](../docs_assets/gears.png)
+
+![vkcube](../docs_assets/vkcube.png)

@@ -1,0 +1,1 @@
+[KyroOS](Home.md) · [dev](https://github.com/kyrosystems/KyroOS/tree/dev) · [KPM](https://github.com/kyrosystems/kpm-stable) · [Issues](https://github.com/kyrosystems/KyroOS/issues) · [Лицензии / Notices](../THIRD_PARTY.md)
