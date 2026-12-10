@@ -2,21 +2,57 @@
 
 Run `gears` from the console. Look for three rotating red, green and blue gears, a dark background and a timing display. Q or Esc returns to the shell. The 20-tooth gear drives two 10-tooth gears at twice its speed in the opposite direction. Motion follows timer ticks, so the rotation rate is independent of the frame counter.
 
-[The demo](../userspace/gears/main.c) uses [native software GL](../userspace/lib/libgl/gl.c) and a [CPU rasterizer](../userspace/lib/libgl/rasterizer.c). It uses a subset of the fixed-function GL API. Only the projection part of Mesa GLU has been ported. Hardware acceleration and API conformance remain open. The default ISO starts a text session.
+## Run with hardware acceleration
 
-If the screen stays blank, check the serial messages for framebuffer and depth allocation failures. Then [compare two captured frames](testing.md). The QEMU check also exits the program and checks the serial completion marker.
+Build 1850 supports host GPU rasterization in Linux QEMU. Install a C compiler, Vulkan headers and loader, a physical GPU driver supporting Vulkan 1.3 with dynamic rendering, `glslangValidator` and QEMU with `ivshmem-plain`. Building the ISO itself requires none of these additional GPU dependencies.
+
+```sh
+vulkaninfo --summary
+qemu-system-x86_64 -device help | grep ivshmem-plain
+make -j4 all
+make run-gpu
+```
+
+Use `make run` for automatic CPU fallback on renderer startup failure, `make run-gpu` to require a working Vulkan device, and `make run-cpu` to skip the host renderer. All three try KVM first and TCG second. KVM accelerates the virtual CPU. GPU rendering requires the separate KyroVK process. A standalone ISO in an ordinary VM keeps the CPU path.
+
+Sign in as `user` and run each program in turn.
+
+```sh
+gpuinfo
+gears --long
+gears
+vkcube
+cube3d
+3d
+gradient_demo
+game
+```
+
+The GPU Model line identifies the virtual display adapter. Look for `KyroVK host Vulkan` and the physical device name on the Renderer line. Check for `gpu_frames=240` after the long run. Each increment confirms Vulkan completion and pixel readback. Zero means CPU rendering. Space switches between solid and wireframe modes in `vkcube`. In `game` use WASD and Q to quit.
 
 ## Frame presentation
 
-After `gfx_init()` the client has a window or fullscreen surface. `gfx_flip()` and `glSwapBuffers()` present through the KyroVK queue and `vkQueuePresentKHR`. Window mode passes pixels to the compositor via `DISPLAY_PRESENT`. Fullscreen mode copies them into mapped display memory. Boot, panic and direct kernel framebuffer paths stay independent.
+[KyroVK](../userspace/lib/libvulkan/accelerate.c) batches vertices after a frame clear. GL emits solid or interpolated triangles. The 2D library submits rectangles, lines, points, glyph coverage and gradients. The CPU handles model transforms, glyph selection and command preparation. At `gfx_flip()`, `glSwapBuffers()` or `vkQueuePresentKHR`, the [kernel driver](../src/kernel/kyro_gpu.c) checks ownership and user ranges and submits commands through BAR2 of a QEMU [ivshmem device](https://www.qemu.org/docs/master/system/devices/ivshmem.html).
 
-KyroVK has a single software queue and a single presentation image per process. `vkcube` creates a swapchain and uses the `vkRasterizeTriangle` extension. Flat GL faces share this incremental triangle implementation. Gradient interpolation remains in GL. Color rows follow the byte pitch while depth rows follow visible width. Clears and copies process 64-byte blocks with a scalar tail.
+The [host renderer](../tools/kyrovk/renderer.c) selects a discrete or integrated GPU, validates ranges and dispatches fixed shaders. Software Vulkan devices are excluded. The GPU rasterizes primitives, tests depth, interpolates, blends and clears. The image returns to the guest backbuffer via shared memory. Fullscreen presentation copies it to the virtual framebuffer. Windowed clients use `DISPLAY_PRESENT`.
 
-`gpuinfo` reports PCI hardware, aperture size and the active software renderer. A BAR aperture does not establish dedicated video memory capacity. KyroVK runs on the CPU. SPIR-V, hardware queues, complete Vulkan support and upstream Mesa remain open work.
+The [protocol](../src/include/kyro_gpu.h) supports one queue, up to 3840×2160, 131072 vertices and 4096 draw groups per frame. Raw `gfx_get_buffer()` access during recording, overflow and renderer failure use the CPU fallback. Boot, kernel console and panic output stay independent. Bare-metal drivers, a full Vulkan ICD, guest shaders and direct scanout remain open. Use trusted guests and run the host process without root.
 
 ## Measurement
 
+```sh
+python3 tests/test_host_gpu.py
+python3 tests/console_smoke.py --gpu
+python3 tests/console_smoke.py --gpu --long
+python3 tests/console_smoke.py --gpu --long --kvm
+python3 tests/console_smoke.py --long
+```
+
+The host test checks pixels, depth, resizing and malformed input. Guest screenshots go to `build/test/console/std/gpu/`. Compare like-for-like virtual CPU configurations. The long benchmark runs 240 frames and measures guest clock ticks at 10 ms resolution.
+
 Run `python3 tests/console_smoke.py --bench --iso FILE.iso`. It renders 24 frames without a frame-rate cap. Divide `fps_x100` by 100. Repeat with the same resolution, VGA model, accelerator and host load. In QEMU at 1280×800, build 1843 measured 2.42 and 2.47 FPS. Build 1844 measured 8.72 and 8.48 FPS. These measurements cover a single scene in emulation. Repeat without `--bench` to compare screenshots of both graphics demos.
+
+On build 1850 with a Radeon RX 480 (RADV) at 1280×800, a 240-frame guest run under QEMU TCG measured 8.89 FPS on the CPU and 53.69 FPS on the GPU. A separate KVM run with the same GPU recorded 206.89 FPS. Both GPU runs completed all 240 frames. These are headless scene throughput measurements from the guest clock. Monitor refresh is independent.
 
 ## Mesa GLU projection utilities
 

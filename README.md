@@ -28,7 +28,9 @@ ifconfig
 gears
 ```
 
-Press Q or Esc to close the animated gears. The renderer is [KyroOS libGL](userspace/lib/libgl/gl.c). The `bash` command runs the [supported script subset](docs_en/shell.md). Mesa GLU projection utilities are ported. GNU Bash, Mesa Gallium and hardware Vulkan remain open. Native applications present through the KyroVK CPU queue.
+Press Q or Esc to close the animated gears. The renderer is [KyroOS libGL](userspace/lib/libgl/gl.c). The `bash` command runs the [supported script subset](docs_en/shell.md). Mesa GLU projection utilities are ported. [KyroVK](docs_en/graphics.md) can render on a physical Vulkan GPU through QEMU on Linux. Use `make run-gpu` to require acceleration or `make run-cpu` to run without the host renderer. Check `gpuinfo` and `gears --long` in the guest. The latter reports completed GPU frames. Native PCI GPU drivers, full Vulkan, GNU Bash and Mesa Gallium remain open.
+
+The live and installed systems include a pinned [kpm-stable](docs_en/registry.md) snapshot. Search offline with `kpm search`. Root can install `kyro-script-demo` as soon as networking is available, before any manual update.
 
 For a root session, try [KPM](docs_en/kpm.md) and a [loadable module](docs_en/lkm.md).
 
