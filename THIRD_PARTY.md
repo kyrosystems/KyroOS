@@ -17,3 +17,13 @@ The file retains the SGI Free Software License B 2.0 and copyright. KyroOS uses 
 ## zlib puff
 
 The [gunzip port](ports/gunzip/README.md) includes Mark Adler's puff 2.3 from zlib 1.4. The upstream [license](ports/gunzip/puff.h) and source are preserved. The port guide records the archive checksum, compatibility header and bounds.
+
+## Mbed TLS verification library
+
+[Selected files](userspace/lib/mbedtls) from the official [Mbed TLS 3.6.8 release](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) are distributed under the Apache 2.0 option of the [upstream license](userspace/lib/mbedtls/LICENSE). The source archive `mbedtls-3.6.8.tar.bz2` has SHA-256 `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`. Upstream C and header files are unmodified. KyroOS provides [configuration](userspace/lib/mbedtls/kyro_config.h), the verification adapter and trust policy. Plan a library upgrade before the announced end of the 3.6 support window in March 2027.
+
+The two [ISRG trust anchors](https://letsencrypt.org/certificates/) are public DER certificates. SHA-256 of [Root X1](https://letsencrypt.org/certs/isrgrootx1.der) is `96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6` and [Root X2](https://letsencrypt.org/certs/isrg-root-x2.der) is `69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470`.
+
+## musl UTC conversion
+
+[utc.c](userspace/lib/libc/utc.c) adapts [musl 1.2.5 __secs_to_tm](https://git.musl-libc.org/cgit/musl/tree/src/time/__secs_to_tm.c?h=v1.2.5) with the MIT notice preserved, native clock access and UTC wrappers.

@@ -18,7 +18,7 @@ static inline int wget_read(int fd, tls_session_t *t, void *b, size_t l) {
 #define MAX_HOSTNAME_LEN    256
 
 typedef struct {
-    char     scheme[8];      // "http" or "https" (TLS peer identity verification pending)
+    char     scheme[8];      // "http" or "https"
     char     host[MAX_URL_PART_LEN];
     uint16_t port;
     char     path[MAX_URL_PART_LEN];
@@ -186,7 +186,6 @@ redirect:;
     tls_session_t *tls = NULL;
     if (strcmp(pu.scheme, "https") == 0) {
         if (verbose) print("wget: Establishing TLS 1.3 handshake...\n");
-        print("wget: warning: TLS certificate and hostname are not verified\n");
         tls = tls_create_session(sockfd, pu.host);
         if (!tls || tls_handshake(tls) != 0) {
             print("wget: TLS 1.3 handshake failed.\n");
@@ -194,7 +193,7 @@ redirect:;
             close(sockfd);
             return 1;
         }
-        if (verbose) print("wget: TLS 1.3 established.\n");
+        if (verbose) print("wget: TLS 1.3 established, server identity verified.\n");
     }
 
     // Send HTTP GET request
@@ -277,6 +276,10 @@ redirect:;
             close(sockfd);
             redirect_count++;
             print("wget: Redirect -> "); print(new_url); print("\n");
+            if (!strcmp(pu.scheme,"https") && strncmp(new_url,"https://",8)) {
+                print("wget: refused non-HTTPS redirect\n");
+                return 1;
+            }
             if (!parse_url(new_url, &pu)) return 1;
             strncpy(current_path, pu.path, MAX_URL_PART_LEN - 1);
             current_path[MAX_URL_PART_LEN - 1] = '\0';

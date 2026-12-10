@@ -137,7 +137,7 @@ static int do_request(curl_opts_t *opts, int redirect_depth) {
             close(sockfd);
             return 35;
         }
-        if (opts->verbose) print("* TLS 1.3 connection established.\n");
+        if (opts->verbose) print("* TLS 1.3 connection established, server identity verified.\n");
     }
 
     static char req[REQ_BUF_SIZE];
@@ -240,7 +240,12 @@ static int do_request(curl_opts_t *opts, int redirect_depth) {
             size_t ulen=(size_t)(eol-loc);
             if(ulen>=sizeof(new_url)) ulen=sizeof(new_url)-1;
             memcpy(new_url,loc,ulen); new_url[ulen]='\0';
+            if (tls) tls_destroy_session(tls);
             close(sockfd);
+            if (is_https && strncmp(new_url,"https://",8)) {
+                print("curl: refused non-HTTPS redirect\n");
+                return 1;
+            }
             if (!opts->silent) { print("* Redirect -> "); print(new_url); print("\n"); }
             if (!parse_url(new_url,&opts->url)) return 1;
             return do_request(opts, redirect_depth+1);

@@ -1,4 +1,5 @@
 #include "libtls.h"
+#include "verify.h"
 #include "kyroolib.h"
 
 /* ============================================================================
@@ -819,7 +820,8 @@ static int tls_read_record_raw(int fd, uint8_t hdr[5], uint8_t *buf, size_t max_
 }
 
 int tls_handshake(tls_session_t *tls) {
-    if (!tls) return -1;
+    if (!tls || tls->is_established) return -1;
+    tls_peer *peer = NULL;
 
     uint8_t *rec_buf = malloc(18432);
     uint8_t *pt_buf  = malloc(18432);
@@ -901,7 +903,7 @@ int tls_handshake(tls_session_t *tls) {
     ch[p++] = 0x08; ch[p++] = 0x05; // rsa_pss_rsae_sha384
     ch[p++] = 0x08; ch[p++] = 0x06; // rsa_pss_rsae_sha512
     ch[p++] = 0x04; ch[p++] = 0x03; // ecdsa_secp256r1_sha256
-    ch[p++] = 0x08; ch[p++] = 0x07; // ed25519
+    ch[p++] = 0x05; ch[p++] = 0x03; // ecdsa_secp384r1_sha384
     ch[p++] = 0x04; ch[p++] = 0x01; // rsa_pkcs1_sha256
 
     // 6. PSK Key Exchange Modes (0x002D)
@@ -1014,8 +1016,7 @@ int tls_handshake(tls_session_t *tls) {
 
     /* ---- Read Encrypted Server Handshake Messages until Server Finished ---- */
     size_t hs_len_buf = 0;
-    // A non-PSK handshake must have this flight. This validates framing
-    // and order only. It does not authenticate the certificate or signature.
+    // Require a signed certificate flight before accepting Finished.
     const uint8_t flight[] = {8,11,15,20};
     unsigned step = 0;
     bool got_server_finished = false;
@@ -1046,20 +1047,16 @@ int tls_handshake(tls_session_t *tls) {
             const uint8_t *body = hs_buf+hp+4;
             if (mtype == 8 && (mlen<2 || 2u+((unsigned)body[0]<<8)+body[1]!=mlen)) goto fail;
             if (mtype == 11) {
-                if (mlen<9 || body[0] || 4u+((unsigned)body[1]<<16)+((unsigned)body[2]<<8)+body[3]!=mlen)
-                    goto fail;
-                size_t at=4;
-                while (at<mlen) {
-                    if (mlen-at<5) goto fail;
-                    size_t size=((unsigned)body[at]<<16)+((unsigned)body[at+1]<<8)+body[at+2];
-                    if (!size || size>mlen-at-5) goto fail;
-                    at+=3+size;
-                    size=((unsigned)body[at]<<8)+body[at+1];
-                    if (size>mlen-at-2) goto fail;
-                    at+=2+size;
-                }
+                peer=tls_check_chain(tls->hostname,body,mlen);
+                if (!peer) goto fail;
             }
-            if (mtype == 15 && (mlen<5 || 4u+((unsigned)body[2]<<8)+body[3]!=mlen)) goto fail;
+            if (mtype == 15) {
+                uint8_t digest[32];
+                sha256_snapshot(&transcript,digest);
+                if (tls_check_signature(peer,digest,body,mlen)) goto fail;
+                tls_free_peer(peer);
+                peer=NULL;
+            }
             if (mtype == 0x14) { // Server Finished
                 if (hp+4u+mlen != hs_len_buf) goto fail;
                 if (mlen != 32) goto fail;
@@ -1122,6 +1119,7 @@ int tls_handshake(tls_session_t *tls) {
     return 0;
 
 fail:
+    tls_free_peer(peer);
     wipe(tls->client_private_key,32);
     wipe(tls->shared_secret,32);
     tls->is_established = false;

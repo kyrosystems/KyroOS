@@ -37,6 +37,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--qemu', default=shutil.which('qemu-system-x86_64') or r'C:\Program Files\qemu\qemu-system-x86_64.exe')
     ap.add_argument('--iso', type=Path)
+    ap.add_argument('--tls-clock',action='store_true',help='Check rejection of real HTTPS with a pre-validity RTC')
     ap.add_argument('--no-rng',action='store_true',help='Test clean rejection without entropy')
     ap.add_argument('--gpu',action='store_true',help='Require hardware Vulkan and completed guest GPU frames')
     ap.add_argument('--kvm',action='store_true',help='Use KVM instead of TCG')
@@ -54,6 +55,9 @@ def main():
     ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
     ap.add_argument('--ports',action='store_true',help='Compile, install and run C, C++, Rust and assembly examples')
     args = ap.parse_args()
+    if args.tls_clock and (args.installer or args.persistence or args.stable or args.bench or args.long
+                           or args.ports or args.no_rng or args.network or args.gpu):
+        ap.error('--tls-clock is a standalone test')
     if args.no_rng and (args.persistence or args.installer or args.network or args.stable or args.bench or args.ports):
         ap.error('--no-rng must run alone')
     if args.persistence:
@@ -123,6 +127,8 @@ def corrupt_latest(disk, mbr):
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.tls_clock:
+        out = out / 'tls-clock'
     if args.no_rng:
         out = out / 'no-rng'
     if args.gpu:
@@ -145,6 +151,8 @@ def run(args, disk=None, phase='live'):
            '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-no-shutdown',
            '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off',
            '-device', 'e1000,netdev=n0', '-netdev', 'user,id=n0']
+    if args.tls_clock:
+        cmd += ['-rtc','base=2010-01-01T00:00:00']
     if not args.no_rng:
         cmd += ['-device','virtio-rng-pci,disable-modern=on,disable-legacy=off']
     if args.kvm:
@@ -242,6 +250,14 @@ def run(args, disk=None, phase='live'):
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if args.tls_clock:
+            wait_log('DHCP: BOUND!')
+            enter('wget https://raw.githubusercontent.com/kyrosystems/kpm-stable/index/catalog.kpmidx')
+            wait_log('SOCKET: TCP connected.',30)
+            wait_log('wget: TLS 1.3 handshake failed.',30)
+            assert 'wget: Saved' not in log.read_text(errors='replace')
+            print('PASS HTTPS refused before certificate validity')
+            return
         if args.no_rng:
             enter('rngcheck')
             wait_log('RNGCHECK: unavailable, TLS rejected',10)
