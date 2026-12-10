@@ -207,6 +207,8 @@ def run(args, disk=None, phase='live'):
             wait_log('kpm: installed netdemo', 20)
             enter('netdemo')
             wait_log('KPM-HTTP-OK', 5)
+        enter('gears --check')
+        wait_log('Mesa GLU: projection round trip passed', 6)
         enter('gears')
         wait_log('gears: software GL ready', 8)
         frames = []

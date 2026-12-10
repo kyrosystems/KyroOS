@@ -236,6 +236,16 @@ void glLoadMatrixf(const GLfloat *m) {
     memcpy(current_matrix(), m, 16 * sizeof(float));
 }
 
+void glMultMatrixd(const GLdouble *m) {
+    GLfloat values[16];
+    for (int i=0; i<16; i++) values[i]=(GLfloat)m[i];
+    glMultMatrixf(values);
+}
+
+void glTranslated(GLdouble x, GLdouble y, GLdouble z) {
+    glTranslatef((GLfloat)x,(GLfloat)y,(GLfloat)z);
+}
+
 void glMultMatrixf(const GLfloat *m) {
     float *cur = current_matrix();
     mat4_mul(cur, cur, m);

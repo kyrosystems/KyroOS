@@ -111,6 +111,8 @@ void glPushMatrix(void);
 void glPopMatrix(void);
 void glLoadIdentity(void);
 void glLoadMatrixf(const GLfloat *m);
+void glMultMatrixd(const GLdouble *m);
+void glTranslated(GLdouble x, GLdouble y, GLdouble z);
 void glMultMatrixf(const GLfloat *m);
 void glTranslatef(GLfloat x, GLfloat y, GLfloat z);
 void glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z);

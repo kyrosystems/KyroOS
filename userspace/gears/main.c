@@ -52,6 +52,18 @@ int main(int argc, char **argv) {
     }
     bool benchmark = argc == 2 && !strcmp(argv[1],"--bench");
     unsigned total = 0;
+    if (argc == 2 && !strcmp(argv[1],"--check")) {
+        const GLdouble id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}, zero[16] = {0};
+        const GLint viewport[4] = {5,7,640,480};
+        double x,y,z,a,b,c;
+        if (!gluProject(.25,-.5,0,id,id,viewport,&x,&y,&z) ||
+            x != 405 || y != 127 || z != .5 ||
+            !gluUnProject(x,y,z,id,id,viewport,&a,&b,&c) ||
+            a != .25 || b != -.5 || c != 0 ||
+            gluUnProject(x,y,z,zero,id,viewport,&a,&b,&c)) return 1;
+        print("Mesa GLU: projection round trip passed\n");
+        return 0;
+    }
     if (glInitKyroOS()) {
         print("gears: framebuffer or depth buffer unavailable\n");
         return 1;
