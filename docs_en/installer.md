@@ -1,5 +1,11 @@
-# Disk installer
+# Disk installation
 
-**The installer can erase the selected disk.** Disconnect real storage. For everyday development use the [live image](build.md). The [installer source](../userspace/installer/main.c) checks for at least 48 MiB and prepares separate boot and system partitions. Treat partitioning, formatting and copying as destructive.
+**Installation overwrites partitions and data.** Use a disposable VM with one blank disk of at least 48 MiB. Disconnect physical disks. Use the [live image](build.md) for ordinary development.
 
-Disk installation is outside the automated console checks. Validate it only in a disposable VM with one empty disk. Inspect the proposed target before confirming. Test a cold boot with the ISO detached and check whether each required file and setting survived. The live KPM database is volatile.
+Run `installer` as root. If multiple disks are detected, choose explicitly with e.g. `installer --device /dev/sda`. Check device and size before confirming. The `--yes` switch bypasses both questions. The automated test only uses it on a newly created temporary file.
+
+The [installer](../userspace/installer/main.c) writes an MBR, Limine and a FAT32 boot partition and formats the second partition as KyroFS. It adds programs, KPM manifests, the script fixture and kernel modules to the boot configuration. The running root still lives in RAM. User files and package changes do not persist across reboots. The installed image uses the root and kyro test accounts.
+
+## Reproduce
+
+Run `python3 tests/console_smoke.py --installer` on the host. It creates a blank 128 MiB IDE disk, checks the MBR, detaches the ISO and starts a fresh VM to exercise applications from disk. For UEFI append `--uefi-code "$OVMF_CODE" --uefi-vars "$OVMF_VARS"` with matching OVMF files. Logs live under `install` and `cold` in `build/test/console/std` or `std-uefi`. Both configurations passed on QEMU with build 1842.

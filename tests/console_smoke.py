@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import http.server
 import threading
+import tempfile
 import json
 import re
 import shutil
@@ -26,9 +27,29 @@ def main():
     ap.add_argument('--uefi-code', type=Path)
     ap.add_argument('--uefi-vars', type=Path)
     ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
+    ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
     args = ap.parse_args()
+    if args.installer:
+        if args.user != 'root':
+            ap.error('--installer requires root in the guest')
+        with tempfile.TemporaryDirectory(prefix='kyro-install-') as tmp:
+            disk = Path(tmp)/'guest.raw'
+            with disk.open('xb') as f:
+                f.truncate(128*1024*1024)
+            run(args, disk, 'install')
+            with disk.open('rb') as f:
+                mbr = f.read(512)
+                assert mbr[510:] == b'\x55\xaa' and mbr[466] == 0x83, 'Invalid partition table'
+            run(args, disk, 'cold')
+    else:
+        run(args)
+
+
+def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if disk:
+        out = out / phase
     out.mkdir(parents=True, exist_ok=True)
     log = out / 'serial.log'
     log.write_text('')
@@ -39,6 +60,11 @@ def main():
            '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-no-shutdown',
            '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off',
            '-device', 'e1000,netdev=n0', '-netdev', 'user,id=n0']
+    if disk:
+        if phase == 'cold':
+            del cmd[1:3]  # remove -cdrom and ISO, boot from this disk alone
+        cmd += ['-drive', f'file={disk},format=raw,if=ide,index=0',
+                '-boot', 'order=d' if phase == 'install' else 'order=c']
     if args.uefi_code:
         if not args.uefi_vars:
             ap.error('--uefi-code requires --uefi-vars')
@@ -101,6 +127,11 @@ def main():
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if phase == 'install':
+            enter('installer --yes')
+            wait_log('installed successfully!', 100)
+            print('PASS installer wrote the temporary guest disk',flush=True)
+            return
         enter('posixcheck')
         wait_log('POSIXCHECK: PASS', 15)
         enter('bash /etc/shellcheck.sh demo')

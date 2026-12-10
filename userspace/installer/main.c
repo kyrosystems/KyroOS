@@ -172,7 +172,7 @@ static fat_dir_t g_dir_limine;
 static fat_dir_t g_dir_efi;
 static fat_dir_t g_dir_efi_boot;
 static fat_dir_t g_dir_bin;
-static fat_dir_t g_dir_etc;
+static fat_dir_t g_dir_etc, g_dir_kpm;
 static fat_dir_t g_dir_lib;
 static fat_dir_t g_dir_modules;
 static fat_dir_t g_dir_home;
@@ -260,11 +260,19 @@ static void make_short_name(const char *long_name, char *short_name) {
     }
 }
 
+static bool failed;
+
+static bool fat_space(uint32_t count) {
+    uint32_t limit = 2 + (g_part2_lba - g_data_lba) / CLUSTER_SECTORS;
+    if (limit > MAX_FAT_CACHE_ENTRIES) limit = MAX_FAT_CACHE_ENTRIES;
+    return g_next_cluster <= limit && count <= limit - g_next_cluster;
+}
+
 static int dir_ensure_slot(fat_dir_t *dir) {
     int off = dir->entry_count * 32;
     if (off + 32 <= dir->cluster_count * CLUSTER_SIZE) return 0;
     if (dir->cluster_count >= MAX_DIR_CLUSTERS) return -1;
-    if (g_next_cluster >= MAX_FAT_CACHE_ENTRIES) return -1;
+    if (!fat_space(1)) return -1;
     uint32_t nc = g_next_cluster++;
     uint32_t prev = dir->clusters[dir->cluster_count - 1];
     g_fat_table[prev] = nc;
@@ -282,7 +290,7 @@ static void dir_add_entry(fat_dir_t *dir, const char *name, uint8_t attr, uint32
     int lfn_entries = (name_len + 12) / 13;
 
     for (int l = lfn_entries; l >= 1; l--) {
-        if (dir_ensure_slot(dir) != 0) return;
+        if (dir_ensure_slot(dir) != 0) { failed = true; return; }
         fat_lfn_dirent_t lfn;
         memset(&lfn, 0xFF, sizeof(lfn));
         lfn.seq_num = (uint8_t)l | (l == lfn_entries ? 0x40 : 0x00);
@@ -316,7 +324,7 @@ static void dir_add_entry(fat_dir_t *dir, const char *name, uint8_t attr, uint32
         dir->entry_count++;
     }
 
-    if (dir_ensure_slot(dir) != 0) return;
+    if (dir_ensure_slot(dir) != 0) { failed = true; return; }
     fat_dirent_t de;
     memset(&de, 0, sizeof(de));
     memcpy(de.name, short_name, 11);
@@ -360,14 +368,14 @@ static void init_fat_dir(fat_dir_t *dir, uint32_t cluster, uint32_t parent_clust
 }
 
 static int write_exact_at(int fd, int64_t offset, const void *data, size_t size) {
-    if (lseek(fd, offset, SEEK_SET) < 0) return -1;
+    if (failed || lseek(fd, offset, SEEK_SET) < 0) { failed = true; return -1; }
     const uint8_t *p = (const uint8_t *)data;
     size_t done = 0;
     while (done < size) {
         size_t chunk = size - done;
         if (chunk > 65536) chunk = 65536;
         int w = write(fd, p + done, chunk);
-        if (w <= 0) return -1;
+        if (w <= 0) { failed = true; return -1; }
         done += (size_t)w;
     }
     return 0;
@@ -376,7 +384,7 @@ static int write_exact_at(int fd, int64_t offset, const void *data, size_t size)
 static uint32_t fat_write_file_data(const void *data, uint32_t size) {
     if (size == 0) return 0;
     uint32_t num_clusters = (size + CLUSTER_SIZE - 1) / CLUSTER_SIZE;
-    if (g_next_cluster + num_clusters >= MAX_FAT_CACHE_ENTRIES) return 0;
+    if (failed || !fat_space(num_clusters)) { failed = true; return 0; }
     uint32_t start_cluster = g_next_cluster;
 
     for (uint32_t i = 0; i < num_clusters; i++) {
@@ -403,30 +411,14 @@ static uint32_t fat_write_file_data(const void *data, uint32_t size) {
 
 static int install_file_to_fat(const char *src_path, fat_dir_t *parent_dir, const char *dst_name) {
     int sfd = open(src_path, O_RDONLY);
-    if (sfd < 0 && strncmp(src_path, "/boot/", 6) == 0) {
-        char alt1[128];
-        snprintf(alt1, sizeof(alt1), "/%s", src_path + 6);
-        sfd = open(alt1, O_RDONLY);
-    }
-    if (sfd < 0) {
-        char alt2[128];
-        snprintf(alt2, sizeof(alt2), "/limine/%s", dst_name);
-        sfd = open(alt2, O_RDONLY);
-    }
-    if (sfd < 0) {
-        char alt3[128];
-        snprintf(alt3, sizeof(alt3), "/%s", dst_name);
-        sfd = open(alt3, O_RDONLY);
-    }
-    if (sfd < 0) {
+    if (sfd < 0) return -1;
+    struct stat st;
+    if (fstat(sfd,&st) || !S_ISREG(st.st_mode) || !st.st_size ||
+        st.st_size > g_part1_sectors * SECTOR_SIZE) {
+        close(sfd);
         return -1;
     }
-
-    struct stat st;
-    uint32_t size = 0;
-    if (fstat(sfd, &st) == 0) {
-        size = st.st_size;
-    }
+    uint32_t size = st.st_size;
 
     void *buf = malloc(size > 0 ? size : 4);
     if (!buf) {
@@ -441,7 +433,7 @@ static int install_file_to_fat(const char *src_path, fat_dir_t *parent_dir, cons
             if (n <= 0) break;
             got += (uint32_t)n;
         }
-        size = got;
+        if (got != size) { close(sfd); return -1; }
     }
     close(sfd);
 
@@ -659,18 +651,58 @@ static int format_kyrofs_partition(int fd, uint32_t part2_lba, uint32_t part2_se
     return 0;
 }
 
+static char limine_conf_buf[32768];
+static int conf_len;
+
+static int add_module(const char *path) {
+    int available = sizeof(limine_conf_buf) - conf_len;
+    int n = snprintf(limine_conf_buf+conf_len,available,"    module_path: boot():%s\n",path);
+    if (n < 0 || n >= available) return -1;
+    conf_len += n;
+    return 0;
+}
+
+static int copy_directory(const char *path, fat_dir_t *dir, const char *suffix) {
+    int fd = open(path,O_RDONLY);
+    if (fd < 0) return -1;
+    int index = 0, count = 0, rc;
+    struct dirent e;
+    while ((rc = readdir(fd,index++,&e)) > 0) {
+        if (e.name[0] == '.') continue;
+        size_t len = strlen(e.name), tail = strlen(suffix);
+        if (len <= tail || strcmp(e.name+len-tail,suffix)) continue;
+        char src[256];
+        int n = snprintf(src,sizeof(src),"%s/%s",path,e.name);
+        if (n < 0 || n >= (int)sizeof(src) || strchr(e.name,'/') || strchr(e.name,'\n') ||
+            strchr(e.name,'\r') || install_file_to_fat(src,dir,e.name) || failed || add_module(src)) {
+            rc = -1;
+            break;
+        }
+        count++;
+    }
+    close(fd);
+    return rc < 0 ? -1 : count;
+}
+
 int main(int argc, char *argv[]) {
     bool auto_yes = false;
+    const char *requested = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            print("Usage: installer [--yes]\n");
+            print("Usage: installer [--device /dev/sda] [--yes]\n");
             print("KyroOS System Installation Wizard for partitioning, KyroFS formatting, and Limine setup.\n");
             print_flush();
             return 0;
         } else if (strcmp(argv[i], "--yes") == 0 || strcmp(argv[i], "-y") == 0) {
             auto_yes = true;
+        } else if (!strcmp(argv[i],"--device") && i+1 < argc && !requested) {
+            requested = argv[++i];
+        } else {
+            print("installer: invalid option or missing device\n");
+            return 2;
         }
     }
+    if (geteuid()) { print("installer: root required\n"); return 1; }
 
     print("\033[2J\033[H");
     print("\033[1;36m============================================================\033[0m\n");
@@ -688,7 +720,12 @@ int main(int argc, char *argv[]) {
 
     for (int i = 0; candidate_drives[i]; i++) {
         struct stat st;
+        if (requested && strcmp(requested,candidate_drives[i])) continue;
         if (stat(candidate_drives[i], &st) == 0) {
+            if (target_drive) {
+                print("installer: multiple disks detected, specify --device /dev/NAME\n");
+                return 1;
+            }
             target_drive = candidate_drives[i];
             int probe_fd = open(target_drive, O_RDONLY);
             if (probe_fd >= 0) {
@@ -702,7 +739,6 @@ int main(int argc, char *argv[]) {
             if (target_sectors == 0 && st.st_size > 0) {
                 target_sectors = st.st_size / SECTOR_SIZE;
             }
-            break;
         }
     }
 
@@ -713,7 +749,10 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    if (target_sectors == 0) target_sectors = 524288; // 256 MB fallback
+    if (target_sectors < 48*2048 || target_sectors > 0xffffffffULL) {
+        print("installer: unknown or unsupported size (48 MiB minimum, MBR maximum)\n");
+        return 1;
+    }
     uint64_t size_mb = (target_sectors * SECTOR_SIZE) / (1024ULL * 1024ULL);
 
     print("Detected primary storage drive:\n");
@@ -852,10 +891,10 @@ int main(int argc, char *argv[]) {
     print("\033[1;34m[2/5]\033[0m Formatting KyroFS filesystem on /dev/sda2...\n");
     print_flush();
 
-    if (format_kyrofs_partition(g_dfd, g_part2_lba, g_part2_sectors) == 0) {
+    if (format_kyrofs_partition(g_dfd, g_part2_lba, g_part2_sectors) == 0 && !failed) {
         print("\033[1;32m      KyroFS filesystem (KYROFS02) formatted successfully.\033[0m\n");
     } else {
-        print("\033[1;31m      Warning: KyroFS format encountered an error!\033[0m\n");
+        goto install_failed;
     }
     print_flush();
 
@@ -921,6 +960,7 @@ int main(int argc, char *argv[]) {
     uint32_t clus_efi_boot = g_next_cluster++;
     uint32_t clus_bin = g_next_cluster++;
     uint32_t clus_etc = g_next_cluster++;
+    uint32_t clus_kpm = g_next_cluster++;
     uint32_t clus_lib = g_next_cluster++;
     uint32_t clus_modules = g_next_cluster++;
     uint32_t clus_home = g_next_cluster++;
@@ -935,7 +975,7 @@ int main(int argc, char *argv[]) {
     g_fat_table[clus_efi] = 0x0FFFFFFF;
     g_fat_table[clus_efi_boot] = 0x0FFFFFFF;
     g_fat_table[clus_bin] = 0x0FFFFFFF;
-    g_fat_table[clus_etc] = 0x0FFFFFFF;
+    g_fat_table[clus_etc] = g_fat_table[clus_kpm] = 0x0FFFFFFF;
     g_fat_table[clus_lib] = 0x0FFFFFFF;
     g_fat_table[clus_modules] = 0x0FFFFFFF;
     g_fat_table[clus_home] = 0x0FFFFFFF;
@@ -951,6 +991,8 @@ int main(int argc, char *argv[]) {
     init_fat_dir(&g_dir_efi_boot, clus_efi_boot, clus_efi);
     init_fat_dir(&g_dir_bin, clus_bin, 2);
     init_fat_dir(&g_dir_etc, clus_etc, 2);
+    init_fat_dir(&g_dir_kpm, clus_kpm, clus_etc);
+    dir_add_entry(&g_dir_etc,"kpm",0x10,clus_kpm,0);
     init_fat_dir(&g_dir_lib, clus_lib, 2);
     init_fat_dir(&g_dir_modules, clus_modules, clus_lib);
     init_fat_dir(&g_dir_home, clus_home, 2);
@@ -985,44 +1027,19 @@ int main(int argc, char *argv[]) {
     print("\033[1;34m[4/5]\033[0m Installing kernel, Limine stage files, and system binaries...\n");
     print_flush();
 
-    if (install_file_to_fat("/boot/kernel.elf", &g_dir_boot, "kernel.elf") != 0) {
-        print("\033[1;31m      Warning: /boot/kernel.elf not found on live media!\033[0m\n");
-    }
-    if (install_file_to_fat("/boot/limine/limine-bios.sys", &g_dir_limine, "limine-bios.sys") != 0) {
-        print("\033[1;31m      Warning: /boot/limine/limine-bios.sys not found on live media!\033[0m\n");
-    }
-    install_file_to_fat("/boot/limine/limine-bios.sys", &g_dir_root, "limine-bios.sys");
-    install_file_to_fat("/boot/limine/BOOTX64.EFI", &g_dir_limine, "BOOTX64.EFI");
-    install_file_to_fat("/boot/limine/BOOTX64.EFI", &g_dir_efi_boot, "BOOTX64.EFI");
-    install_file_to_fat("/boot/limine/limine-bios-cd.bin", &g_dir_limine, "limine-bios-cd.bin");
+    if (install_file_to_fat("/boot/kernel.elf",&g_dir_boot,"kernel.elf") ||
+        install_file_to_fat("/boot/limine/limine-bios.sys",&g_dir_limine,"limine-bios.sys") ||
+        install_file_to_fat("/boot/limine/limine-bios.sys",&g_dir_root,"limine-bios.sys") ||
+        install_file_to_fat("/boot/limine/BOOTX64.EFI",&g_dir_limine,"BOOTX64.EFI") ||
+        install_file_to_fat("/boot/limine/BOOTX64.EFI",&g_dir_efi_boot,"BOOTX64.EFI")) goto install_failed;
 
-    static char limine_conf_buf[16384];
-    int conf_len = snprintf(limine_conf_buf, sizeof(limine_conf_buf),
-        "timeout: 3\n\n"
-        "/KyroOS Carbon\n"
-        "    protocol: limine\n"
-        "    path: boot():/boot/kernel.elf\n"
-    );
-
-    int installed_count = 0;
-    int bin_fd = open("/bin", O_RDONLY);
-    if (bin_fd >= 0) {
-        struct dirent ent;
-        int idx = 0;
-        while (readdir(bin_fd, idx++, &ent) > 0) {
-            if (ent.name[0] == '\0' || strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) continue;
-            char src[128];
-            snprintf(src, sizeof(src), "/bin/%s", ent.name);
-            if (install_file_to_fat(src, &g_dir_bin, ent.name) == 0) {
-                installed_count++;
-                if (conf_len < (int)sizeof(limine_conf_buf) - 160) {
-                    conf_len += snprintf(limine_conf_buf + conf_len, sizeof(limine_conf_buf) - conf_len,
-                        "    module_path: boot():/bin/%s\n", ent.name);
-                }
-            }
-        }
-        close(bin_fd);
-    }
+    conf_len = snprintf(limine_conf_buf, sizeof(limine_conf_buf),
+        "timeout: 3\n\n/KyroOS Carbon\n    protocol: limine\n    path: boot():/boot/kernel.elf\n");
+    int installed_count = copy_directory("/bin",&g_dir_bin,"");
+    if (installed_count < 1 || copy_directory("/lib/modules",&g_dir_modules,".ko") < 0 ||
+        copy_directory("/etc/kpm",&g_dir_kpm,".kpm") < 0 ||
+        install_file_to_fat("/etc/shellcheck.sh",&g_dir_etc,"shellcheck.sh") ||
+        add_module("/etc/shellcheck.sh")) goto install_failed;
     printf("      Installed %d system binaries to /bin.\n", installed_count);
     print_flush();
 
@@ -1068,13 +1085,6 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (install_file_to_fat("/lib/modules/hello.ko", &g_dir_modules, "hello.ko") == 0) {
-        if (conf_len < (int)sizeof(limine_conf_buf) - 128) {
-            conf_len += snprintf(limine_conf_buf + conf_len, sizeof(limine_conf_buf) - conf_len,
-                "    module_path: boot():/lib/modules/hello.ko\n");
-        }
-    }
-
     install_buffer_to_fat(limine_conf_buf, (uint32_t)conf_len, &g_dir_limine, "limine.conf");
     install_buffer_to_fat(limine_conf_buf, (uint32_t)conf_len, &g_dir_root, "limine.conf");
 
@@ -1094,6 +1104,7 @@ int main(int argc, char *argv[]) {
     flush_fat_dir(&g_dir_efi_boot);
     flush_fat_dir(&g_dir_bin);
     flush_fat_dir(&g_dir_etc);
+    flush_fat_dir(&g_dir_kpm);
     flush_fat_dir(&g_dir_lib);
     flush_fat_dir(&g_dir_modules);
     flush_fat_dir(&g_dir_home);
@@ -1106,6 +1117,7 @@ int main(int argc, char *argv[]) {
     write_exact_at(g_dfd, (int64_t)g_fat1_lba * SECTOR_SIZE, g_fat_table, sizeof(g_fat_table));
     write_exact_at(g_dfd, (int64_t)g_fat2_lba * SECTOR_SIZE, g_fat_table, sizeof(g_fat_table));
 
+    if (failed) goto install_failed;
     close(g_dfd);
 
     print("\n\033[1;32m============================================================\033[0m\n");
@@ -1117,4 +1129,10 @@ int main(int argc, char *argv[]) {
     print_flush();
 
     return 0;
+
+install_failed:
+    close(g_dfd);
+    print("installer: incomplete installation, check disk writes, capacity and source files\n");
+    print_flush();
+    return 1;
 }
