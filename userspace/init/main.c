@@ -16,6 +16,24 @@ static bool parse_id(const char *text, uint32_t *id) {
     return true;
 }
 
+// Only provision the installer's conventional home, after authentication.
+// mkdir must succeed before init changes any ownership or mode.
+static bool prepare_home(const char *name, const char *home, uint32_t uid, uint32_t gid) {
+    if (uid != 1000 || gid != 1000 || !account_name_ok(name)) return true;
+    char expected[64];
+    snprintf(expected, sizeof expected, "/home/%s", name);
+    if (strcmp(home, expected)) return true;
+    struct stat st;
+    if (!stat(home, &st))
+        return S_ISDIR(st.st_mode) && st.st_uid == uid && (st.st_mode & 0100);
+    if (mkdir(home)) return false;
+    if (chmod(home, 0750) || chown(home, uid, gid)) {
+        rmdir(home);
+        return false;
+    }
+    return true;
+}
+
 static void read_input(char *buf, int max, bool hide) {
     int idx = 0;
     while (idx < max - 1) {
@@ -185,6 +203,11 @@ int main(int argc, char *argv[]) {
             print("\033[1;31mLogin incorrect\033[0m\n\n");
             print_flush();
             sleep_ms(1000);
+            continue;
+        }
+
+        if (!prepare_home(user, user_home, login_uid, login_gid)) {
+            print("init: cannot prepare user home, check ownership and permissions\n");
             continue;
         }
 
