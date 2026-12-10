@@ -56,7 +56,17 @@ Use `python3 tests/console_smoke.py --network` on a fresh ISO to exercise a shar
 
 Run `python3 tools/kpm_repo.py packages/manifests --catalog build/catalog.kpmidx` from the project root. Host the resulting file separately from the manifest checkout. Deliver its printed SHA-256 through a trusted channel. Run `kpm update URL SHA256` as root with that URL and digest. Search for an ID before installing it.
 
-A catalog starts with ASCII `KPM1` and LF. Each record contains a two-byte unsigned little-endian length and the original manifest bytes. The limit is 128 entries per download. The client verifies the entire digest, checks syntax and duplicate IDs, then stages all entries before publishing them by rename. IDs omitted from an update remain searchable. A failed rename can leave a partly refreshed catalog. Retry the pinned update. No payloads are present in the catalog.
+A catalog starts with ASCII `KPM1` and LF. Each record contains a two-byte unsigned little-endian length and the original manifest bytes. The limit is 128 entries per download. The client checks the pinned SHA-256, syntax and duplicate IDs before publication. It downloads payloads separately during installation.
+
+### Replacing a network catalog
+
+KPM stages the next generation under `/var/cache/kpm`. A single rename publishes it as `/etc/kpm/.catalog`. Readers see a complete generation. A failed transfer, checksum mismatch, capacity error or rename failure leaves the prior generation in place. Run `python3 tests/test_kpm_snapshot.py` on a host with a C compiler and OpenSSL development headers.
+
+Each source is identified by its full URL. Refreshing that URL removes omitted IDs from search. Installed files and records under `/var/lib/kpm` stay intact. If a separate URL explicitly imports the same ID, the latest verified import owns it. A refresh of the first URL omitting that ID leaves the new owner's entry alone.
+
+Local `/etc/kpm/ID.kpm` files remain supported. A network entry takes priority. Withdrawing it suppresses an older boot manifest with that ID until the next import. The seed file remains on disk. The combined store has a 512-entry limit including withdrawal markers. Files from older clients without source tracking count as local entries.
+
+The internal `KPS1` file contains a checksum and source IDs. A validation failure blocks search and updates. Preserve the damaged file for diagnosis, restore a known good copy and run `kpm search`. Run writers sequentially because concurrent updates can lose changes. Atomic catalog publication does not extend to the installed payloads.
 
 ## Stable source
 

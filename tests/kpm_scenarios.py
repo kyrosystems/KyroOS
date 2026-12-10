@@ -66,3 +66,31 @@ def exercise_packages(blobs, url, enter, wait_log):
         enter('kpm remove '+name)
         wait_log('kpm: removed '+name,6)
     print('PASS KPM dependencies, cycle detection, rollback, protected removal and gunzip',flush=True)
+
+    def publish(*items):
+        blobs['/m'] = catalog(items)
+        digest = hashlib.sha256(blobs['/m']).hexdigest()
+        enter(f'kpm update {url}/m {digest}')
+
+    # A bad refresh cannot change the prior generation. A good one retires
+    # only this source, leaving both installed files and other URLs intact.
+    publish(entry('freshonly'),entry('freshonly'))
+    wait_log('kpm: invalid catalog or manifest',25,2)
+    enter('kpm show netsecond')
+    wait_log('netsecond 1.0 [bin]',8)
+    publish(entry('freshonly'),entry('kyro-demo'))
+    wait_log('kpm: indexed freshonly',25)
+    wait_log('kpm: retired 2 catalog entries',8)
+    enter('kpm show netsecond')
+    wait_log('kpm: no valid manifest for netsecond',8)
+    enter('kpm verify netdemo')
+    wait_log('kpm: verified netdemo',8,3)
+    enter('kpm show bundle')
+    wait_log('Depends: left,right,netdemo',8)
+    publish(entry('freshonly'))
+    wait_log('kpm: retired 1 catalog entries',25)
+    enter('kpm show kyro-demo')
+    wait_log('kpm: no valid manifest for kyro-demo',8)
+    enter('kpm search fresh')
+    wait_log('freshonly 1.0 [bin]',8)
+    print('PASS KPM generation replacement, invalid update, scoped retirement and boot fallback suppression',flush=True)

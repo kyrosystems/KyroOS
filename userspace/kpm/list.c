@@ -79,7 +79,8 @@ int lookup_package(const char *base, const char *id, package_t *p) {
     char path[96];
     if (!valid_id(id)) return 1;
     snprintf(path,sizeof(path),"%s%s.kpm",base,id);
-    if (read_package(path,p) || strcmp(p->id,id)) {
+    int found=!strcmp(base,REPO) ? catalog_lookup(id,p) : 0;
+    if (found<0 || (!found && (read_package(path,p) || strcmp(p->id,id)))) {
         printf("kpm: no valid manifest for %s in %s\n",id,base);
         return 1;
     }
@@ -94,13 +95,17 @@ int list(const char *base, const char *query) {
     int fd = open(base,O_RDONLY);
     if (fd < 0) return 1;
     struct dirent e;
-    int i = 0, rc, count = 0;
+    bool available=!strcmp(base,REPO);
+    int i = 0, rc, count = available ? catalog_search(query) : 0;
+    if (count<0) { close(fd); return 1; }
     while ((rc = readdir(fd,i++,&e)) > 0) {
         size_t n = strlen(e.name);
         if (n <= 4 || strcmp(e.name+n-4,".kpm")) continue;
         e.name[n-4] = 0;
         package_t p;
-        if ((*query && !strstr(e.name,query)) || lookup_package(base,e.name,&p)) continue;
+        if (*query && !strstr(e.name,query)) continue;
+        if (available && catalog_lookup(e.name,&p)) continue; // published or withdrawn
+        if (lookup_package(base,e.name,&p)) continue;
         printf("%s %s [%s]\n",p.id,p.version,p.type);
         count++;
     }

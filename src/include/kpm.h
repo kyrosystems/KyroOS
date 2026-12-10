@@ -21,6 +21,8 @@ int lookup_package(const char *base, const char *id, package_t *p);
 void destination(const package_t *p, char *out);
 int load_file(const char *path, size_t limit, uint8_t **out);
 int save_file(const char *path, const void *buf, size_t size, bool create);
+int catalog_lookup(const char *id, package_t *pkg);
+int catalog_search(const char *query);
 int update_manifest(const char *source, const char *pin);
 int fetch(const package_t *p, uint8_t **out);
 bool verified(const package_t *p, const uint8_t *data, size_t size);
