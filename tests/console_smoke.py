@@ -356,6 +356,7 @@ def run(args, disk=None, phase='live'):
         wait_log('SCRIPT: Kyro OS / demo / 1', 5)
         wait_log('SCRIPT: literal $1', 5)
         wait_log('SCRIPT: loop ok', 5)
+        wait_log('SCRIPT: functions ok', 12)
         enter('bash /etc/flowcheck.sh')
         wait_log('FLOW-CHECK-OK', 8)
         enter('kpm search demo')

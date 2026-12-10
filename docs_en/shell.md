@@ -20,7 +20,7 @@ Limits include 511 bytes per expanded line, 31 words, eight nested sources and 3
 
 ## Conditional commands in files
 
-Use `if condition; then` or `for name in words; do` on one line. Put each `else`, `fi` and `done` on a line of its own. Up to eight blocks may nest. A loop rereads its body from a seekable script. `test` and `[ ... ]` accept negation, string equality and length, signed integer comparisons and file predicates (`-e -f -d -s -r -w -x`). Exit status 0 means true, 1 false, 2 invalid syntax. The following prints `loop ok` when the sample file exists. Compound parsing applies to files. Interactive lines and `-c` use the simple command parser.
+Use `if condition; then` or `for name in words; do` on one line. Put each `else`, `fi` and `done` on a line of its own. Up to eight blocks may nest. A loop rereads its body from a seekable script. `test` and `[ ... ]` accept negation, string equality and length, signed integer comparisons and file predicates (`-e -f -d -s -r -w -x`). Exit status 0 means true, 1 false, 2 invalid syntax. The following prints `loop ok` when the sample file exists. Compound parsing applies to files. Interactive lines use the simple command parser. At the prompt, load a file with `source` to make its functions available.
 
 ```sh
 for item in skip "loop ok"; do
@@ -31,6 +31,34 @@ for item in skip "loop ok"; do
     fi
 done
 ```
+
+## Functions and return codes
+
+Save the following script as `/tmp/args.sh`. Run `bash /tmp/args.sh demo`. The four output lines are `[two words]`, `[]`, `status=0 caller=demo` and `empty=7`.
+
+```sh
+show_args() {
+    test "$#" -gt 0 || return 7
+    shift
+    for word in "$@"; do
+        echo "[$word]"
+    done
+    return 0
+}
+show_args skip "two words" ""
+echo "status=$? caller=$1"
+show_args
+echo "empty=$?"
+```
+
+Define the function before calling it. The opening brace can go on the header line or the next line. End a one-line body with a semicolon before the closing brace. A `-c` command can begin with a definition, for example `sh -c 'hello() { echo "$1"; }; hello world'`. In a file, keep loop and branch headers and terminators on the separate lines shown above.
+
+- A call keeps the script’s `$0` and supplies a fresh `$#`, `$1` through `$9` and `"$@"`. After the call, the shell restores the caller’s arguments even when `shift` ran in a nested function. Assignments and `cd` affect the calling shell. Pipelines and command substitutions run in child processes.
+- `return N` ends the current function or sourced file immediately and uses the low eight bits of the signed integer. Bare `return` uses the previous command’s status. Falling through returns the last command’s status. At the top level, `return` reports an error and yields status 2. Use `exit` to terminate the entire shell.
+- To reuse definitions, put only the definitions in a file and run `source /path/to/file` or `. /path/to/file`. A later definition replaces the previous one. An invocation already running finishes its original body.
+- The shell allows 24 names, each up to 39 ASCII letters, digits or underscores, with no initial digit. It stores up to 8191 bytes per body including line endings after comment removal. Eight simultaneous calls are allowed. The next call fails with status 2. Nested definitions, `local` variables and the Bash `function name` syntax are unsupported.
+
+Run `bash /etc/shellcheck.sh demo` and look for `SCRIPT: functions ok`. The fixture checks nested calls, quoted empty arguments, return from a loop, recursion limits, malformed definitions and out-of-scope returns.
 
 ## Repetition and branches
 

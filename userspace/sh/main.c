@@ -682,8 +682,60 @@ static void get_username(uint32_t uid, char *out, size_t out_len) {
     snprintf(out, out_len, "user%u", uid);
 }
 
-static int source_depth = 0;
-static int run_file(const char *path);
+#define MAX_FUNCTIONS 24
+#define MAX_BODY 8192
+#define MAX_CALL_DEPTH 8
+
+// A source command can redefine a function during its own invocation. Keep
+// the previous text alive until the last active invocation has returned.
+typedef struct {
+    unsigned refs;
+    char text[MAX_BODY];
+} function_body_t;
+
+typedef struct {
+    char name[40];
+    function_body_t *body;
+} function_t;
+
+typedef struct { bool pending; int status; } return_state_t;
+static function_t functions[MAX_FUNCTIONS];
+static int nfunctions, function_depth, source_depth;
+static return_state_t *return_target;
+static int run_file(const char *path, bool sourced);
+static int run_script(int fd, const char *text, bool allow_return);
+
+static function_t *find_function(const char *name) {
+    for (int i=0; i<nfunctions; i++)
+        if (!strcmp(functions[i].name,name)) return &functions[i];
+    return NULL;
+}
+
+static void drop_body(function_body_t *body) {
+    if (body && !--body->refs) free(body);
+}
+
+static int call_function(function_body_t *body, int argc, char **argv) {
+    if (function_depth >= MAX_CALL_DEPTH) {
+        print("sh: function nesting limit\n");
+        return 2;
+    }
+    char **saved = args;
+    int count = nargs;
+    // The parser owns this vector until execute_command_ex returns. Shift
+    // may mutate the vector but never the caller's positional parameters.
+    argv[0] = count ? saved[0] : "sh";
+    args = argv;
+    nargs = argc;
+    body->refs++;
+    function_depth++;
+    int rc = run_script(-1,body->text,true);
+    function_depth--;
+    drop_body(body);
+    args = saved;
+    nargs = count;
+    return rc;
+}
 
 static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redir_out, int append_out, bool stage) {
     if (argc <= 0 || !argv[0]) return 0;
@@ -741,12 +793,28 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
     int ret = 0;
     bool handled = true;
 
-    if (!strcmp(argv[0],"[")) {
+    function_t *fn = find_function(argv[0]);
+    if (!strcmp(argv[0],"return")) {
+        int64_t status = last_status;
+        if (!return_target) {
+            print("sh: return outside a function or sourced file\n");
+            ret = 2;
+        } else {
+            if (argc > 2 || (argc == 2 && test_number(argv[1], &status))) {
+                print("sh: return expects one integer status\n");
+                status = 2;
+            }
+            return_target->pending = true;
+            return_target->status = ret = (unsigned)status & 255;
+        }
+    } else if (fn) {
+        ret = call_function(fn->body,argc,argv);
+    } else if (!strcmp(argv[0],"[")) {
         ret = argc < 2 || strcmp(argv[argc-1],"]") ? 2 : shell_test(argc-2,argv+1);
     } else if (!strcmp(argv[0],"test")) {
         ret = shell_test(argc-1,argv+1);
     } else if (!strcmp(argv[0],"source") || !strcmp(argv[0],".")) {
-        ret = argc == 2 ? run_file(argv[1]) : 2;
+        ret = argc == 2 ? run_file(argv[1],true) : 2;
     } else if (argc == 1 && strchr(argv[0], '=')) {
         ret = assign(argv[0],false);
         if (!ret) ret = expansion_status;
@@ -855,6 +923,8 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         print("  version        Display system version\n");
         print("  win / tab      Tmux-style multi-window manager (tabs, multiplexer)\n");
         print("  help           Display this help guide\n");
+        print("  source file    Read commands and functions into this shell\n");
+        print("  return [code]  Leave a function or a sourced file\n");
         print("  exit [code]    Exit the current shell\n");
         print("Hotkeys: Ctrl+B then c (new), n (next), p (prev), 0-7 (switch), x (close)\n");
         print("\nAvailable Userspace Utilities in /bin:\n");
@@ -923,9 +993,7 @@ static char *operator_at(char *p, bool list) {
 }
 
 static int run_pipeline(char *line);
-static int run_command_line(char *line) {
-    bool execute = true;
-    char *start = line;
+static int strip_comment(char *line) {
     // Comments start at an unquoted word boundary.
     char quote = 0;
     for (char *p = line; *p; p++) {
@@ -939,13 +1007,20 @@ static int run_command_line(char *line) {
         else if (!quote && (*p == '"' || *p == '\'')) quote = *p;
         else if (!quote && *p == '#' && (p == line || p[-1] == ' ' || p[-1] == '\t')) { *p = 0; break; }
     }
+    return 0;
+}
+
+static int run_command_line(char *line) {
+    if (strip_comment(line)) return 2;
+    bool execute = true;
+    char *start = line;
     for (;;) {
         char *op = operator_at(start,true);
         char sep = op ? *op : 0;
         if (op) *op = 0;
         while (*start == ' ' || *start == '\t') start++;
         if (execute && *start) last_status = run_pipeline(start);
-        if (!op) return last_status;
+        if (!op || (return_target && return_target->pending)) return last_status;
         execute = sep == ';' || (sep == '&' ? last_status == 0 : last_status != 0);
         start = op + (sep == ';' ? 1 : 2);
     }
@@ -976,41 +1051,157 @@ static bool keyword(char *s, const char *word) {
     return !strncmp(s,word,len) && (!s[len] || s[len]==' ' || s[len]=='\t' || s[len]==';');
 }
 
-static int run_file(const char *path) {
+static char *skip_space(char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+// Return 1 for a header, 0 for an ordinary command, -1 for invalid syntax.
+// Parentheses must follow a single identifier, so quoted data and command
+// substitutions cannot turn into a definition.
+static int function_header(char *s, char *name, char **rest) {
+    char *end = s;
+    while (*end && !strchr(" \t()'\"\\$;|&<>=",*end)) end++;
+    char *p = skip_space(end);
+    if (*p != '(') return 0;
+    size_t n = end-s;
+    if (!n || n >= sizeof(functions[0].name)) return -1;
+    for (size_t i=0; i<n; i++) if (!namechar(s[i],i!=0)) return -1;
+    memcpy(name,s,n);
+    name[n] = 0;
+    if (!strcmp(name,"return") || !strcmp(name,"exit")) return -1;
+    p = skip_space(p+1);
+    if (*p != ')') return -1;
+    *rest = skip_space(p+1);
+    return 1;
+}
+
+// A closing brace is a reserved word at a command boundary. A literal '}' in
+// quotes, a parameter expansion or a nested $() is part of the command.
+static char *function_end(char *s) {
+    for (;;) {
+        s = skip_space(s);
+        if (*s == '}' && (!s[1] || strchr(" \t;",s[1]))) return s;
+        char *op = operator_at(s,true);
+        if (!op) return NULL;
+        s = op + (*op == ';' ? 1 : 2);
+    }
+}
+
+static int run_file(const char *path, bool sourced) {
     if (source_depth >= 8) { print("sh: source nesting limit\n"); return 2; }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { printf("sh: cannot open %s\n",path); return 1; }
-    script_frame_t *stack = malloc(8*sizeof(*stack));
-    if (!stack) { close(fd); return 1; }
     source_depth++;
-    char block[512], line[MAX_LINE];
+    int rc = run_script(fd,NULL,sourced);
+    source_depth--;
+    close(fd);
+    return rc;
+}
+
+// Files stream through the read buffer. Function bodies and -c input use
+// immutable text, with the same parser and byte offsets for loop back edges.
+static int run_script(int fd, const char *text, bool allow_return) {
+    script_frame_t *stack = malloc(8*sizeof(*stack));
+    if (!stack) return 1;
+    return_state_t state = {0}, *saved_return = return_target;
+    return_target = allow_return ? &state : NULL;
+    function_body_t *body = NULL;
+    char name[40], block[512], line[MAX_LINE];
+    bool need_brace = false;
+    size_t length = 0;
     int n = 0, pos = 0, offset = 0, used = 0, depth = 0, rc = 0;
     for (;;) {
-        if (pos == n) {
+        if (state.pending) { rc = state.status; break; }
+        if (text) {
+            if (!text[offset] && !used) {
+                if (depth || body) goto syntax;
+                break;
+            }
+        } else if (pos == n) {
             n = read(fd,block,sizeof(block));
             pos = 0;
             if (n < 0) { rc = 1; break; }
             if (!n && !used) {
-                if (depth) goto syntax;
+                if (depth || body) goto syntax;
                 break;
             }
         }
-        char c = n ? block[pos++] : '\n';
-        if (n) offset++;
+        char c = text ? text[offset] : n ? block[pos++] : 0;
+        if (text ? c != 0 : n != 0) offset++;
+        else c = '\n';
         if (c == '\r') continue;
         if (c != '\n') {
             if (used == MAX_LINE-1 || !c) goto syntax;
             line[used++] = c;
             continue;
         }
-        while (used && (line[used-1]==' ' || line[used-1]=='\t')) used--;
         line[used] = 0;
         used = 0;
-        char *s = line;
-        while (*s == ' ' || *s == '\t') s++;
-        if (!*s || *s == '#') continue;
+        if (strip_comment(line)) goto syntax;
+        size_t end = strlen(line);
+        while (end && (line[end-1]==' ' || line[end-1]=='\t')) line[--end] = 0;
+        char *s = skip_space(line);
+next_command:
+        if (!*s) continue;
         script_frame_t *f = depth ? &stack[depth-1] : NULL;
         bool active = !f || f->active;
+        if (!body) {
+            int header = function_header(s,name,&s);
+            if (header < 0) goto syntax;
+            if (header) {
+                body = malloc(sizeof(*body));
+                if (!body) { rc = 1; break; }
+                body->refs = 1;
+                need_brace = true;
+                length = 0;
+                if (!*s) continue;
+            } else if (*s == '}' && (!s[1] || strchr(" \t;",s[1]))) goto syntax;
+        }
+        if (body) {
+            if (need_brace) {
+                if (*s != '{' || (s[1] && s[1]!=' ' && s[1]!='\t')) goto syntax;
+                need_brace = false;
+                s = skip_space(s+1);
+                if (!*s) continue;
+            }
+            char nested[40], *unused;
+            if (function_header(s,nested,&unused)) goto syntax;
+            char *brace = function_end(s);
+            if (brace) *brace = 0;
+            size_t len = strlen(s);
+            // Remove the delimiter before an inline closing brace.
+            if (brace) {
+                while (len && (s[len-1]==' ' || s[len-1]=='\t')) len--;
+                if (len && s[len-1]!=';') goto syntax;
+                if (len) len--;
+            }
+            if (len) {
+                if (length+len+2 > sizeof(body->text)) goto syntax;
+                memcpy(body->text+length,s,len);
+                length += len;
+                body->text[length++] = '\n';
+            }
+            if (!brace) continue;
+            if (!length) goto syntax;
+            s = skip_space(brace+1);
+            if (*s && *s!=';') goto syntax;
+            if (active) {
+                function_t *fn = find_function(name);
+                if (!fn) {
+                    if (nfunctions == MAX_FUNCTIONS) goto syntax;
+                    fn = &functions[nfunctions++];
+                    strcpy(fn->name,name);
+                }
+                body->text[length] = 0;
+                drop_body(fn->body);
+                fn->body = body;
+                rc = last_status = 0;
+            } else drop_body(body);
+            body = NULL;
+            if (*s) { s = skip_space(s+1); goto next_command; }
+            continue;
+        }
         if (keyword(s,"if") || keyword(s,"for") || keyword(s,"while") || keyword(s,"until")) {
             if (depth == 8) goto syntax;
             f = &stack[depth++];
@@ -1074,7 +1265,7 @@ static int run_file(const char *path) {
             bool again = active && (f->conditional ? loop_test(f) : ++f->index < f->count);
             if (f->parent) last_status = rc;
             if (again) {
-                if ((!f->conditional && loop_value(f)) || lseek(fd,f->offset,SEEK_SET) < 0) goto syntax;
+                if ((!f->conditional && loop_value(f)) || (!text && lseek(fd,f->offset,SEEK_SET) < 0)) goto syntax;
                 offset = f->offset;
                 pos = n = 0;
             } else depth--;
@@ -1088,9 +1279,9 @@ syntax:
     printf("sh: malformed or unsupported script near byte %d\n",offset);
     rc = 2;
 done:
+    drop_body(body);
     free(stack);
-    close(fd);
-    source_depth--;
+    return_target = saved_return;
     return rc;
 }
 
@@ -1162,12 +1353,13 @@ int main(int argc, char *argv[]) {
 
     if (argc > 1 && !strcmp(argv[1], "-c")) {
         if (argc < 3 || strlen(argv[2]) >= MAX_LINE) return 2;
-        nargs = argc - 3;
-        args = argv + 3;
-        char cmd_copy[MAX_LINE];
-        strncpy(cmd_copy, argv[2], sizeof(cmd_copy) - 1);
-        cmd_copy[sizeof(cmd_copy) - 1] = '\0';
-        int ret = run_command_line(cmd_copy);
+        nargs = argc > 3 ? argc - 3 : 1;
+        args = argc > 3 ? argv + 3 : argv;
+        // A simple -c list may contain literal newlines inside quotes.
+        char line[MAX_LINE], name[40], *rest;
+        strcpy(line,argv[2]);
+        int ret = function_header(skip_space(line),name,&rest)
+            ? run_script(-1,line,false) : run_command_line(line);
         print_flush();
         return ret;
     }
@@ -1175,7 +1367,7 @@ int main(int argc, char *argv[]) {
     if (argc > 1) {
         nargs = argc-1;
         args = argv+1;
-        return run_file(argv[1]);
+        return run_file(argv[1],false);
     }
     win_init();
 
