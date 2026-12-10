@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot/login/console smoke test using QMP (Windows and Linux)."""
 import argparse
+import os
 import hashlib
 import http.server
 import threading
@@ -20,6 +21,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--qemu', default=shutil.which('qemu-system-x86_64') or r'C:\Program Files\qemu\qemu-system-x86_64.exe')
     ap.add_argument('--iso', type=Path)
+    ap.add_argument('--gpu',action='store_true',help='Require hardware Vulkan and completed guest GPU frames')
+    ap.add_argument('--kvm',action='store_true',help='Use KVM instead of TCG')
     ap.add_argument('--vga', default='std')
     ap.add_argument('--user', choices=['root', 'user'], default='root')
     ap.add_argument('--memory', default='256M')
@@ -29,9 +32,12 @@ def main():
     ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
     ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
     ap.add_argument('--bench',action='store_true',help='Only run the 24-frame gears benchmark')
+    ap.add_argument('--long',action='store_true',help='Benchmark 240 frames')
     ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
     ap.add_argument('--ports',action='store_true',help='Compile, install and run C, C++, Rust and assembly examples')
     args = ap.parse_args()
+    if args.long:
+        args.bench = True
     ports = {'c':'C','cpp':'CPP','rs':'RUST','asm':'ASM'}
     if args.ports:
         if args.user != 'root' or args.bench or args.installer or args.stable:
@@ -65,6 +71,10 @@ def main():
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.gpu:
+        out = out / 'gpu'
+    if args.kvm:
+        out = out / 'kvm'
     if args.stable:
         out = out / 'stable'
     if args.bench:
@@ -81,6 +91,8 @@ def run(args, disk=None, phase='live'):
            '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-no-shutdown',
            '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off',
            '-device', 'e1000,netdev=n0', '-netdev', 'user,id=n0']
+    if args.kvm:
+        cmd += ['-accel', 'kvm', '-cpu', 'host']
     if disk:
         if phase == 'cold':
             del cmd[1:3]  # remove -cdrom and ISO, boot from this disk alone
@@ -96,7 +108,10 @@ def run(args, disk=None, phase='live'):
     if args.trace:
         cmd += ['-d', 'int,cpu_reset', '-D', str(out / 'cpu.log')]
     server = None
-    proc = subprocess.Popen(cmd, cwd=ROOT)
+    if args.gpu:
+        import sys
+        cmd = [sys.executable,ROOT/'tools/kyrovk/run.py',*cmd[1:]]
+    proc = subprocess.Popen(cmd, cwd=ROOT, env={**os.environ,'QEMU':args.qemu})
     sock = None
     try:
         for _ in range(100):
@@ -148,9 +163,15 @@ def run(args, disk=None, phase='live'):
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if args.gpu:
+            wait_log('KyroVK: host Vulkan queue connected', 5)
+            enter('gpuinfo')
+            wait_log('Renderer      : KyroVK host Vulkan /', 5)
         if args.bench:
-            enter('gears --bench')
+            enter('gears --long' if args.long else 'gears --bench')
             wait_log('GEARS_BENCH ', 60)
+            expected = (240 if args.long else 24) if args.gpu else 0
+            wait_log(f'gpu_frames={expected}',5)
             print(next(line for line in log.read_text(errors='replace').splitlines() if 'GEARS_BENCH ' in line))
             return
         if args.stable:
@@ -259,7 +280,7 @@ def run(args, disk=None, phase='live'):
         enter('gears --check')
         wait_log('Mesa GLU: projection round trip passed', 6)
         enter('gears')
-        wait_log('gears: software GL ready', 8)
+        wait_log('KyroVK: first GPU frame complete' if args.gpu else 'gears: software GL ready', 8)
         frames = []
         for i in range(2):
             time.sleep(1.7)
@@ -276,6 +297,8 @@ def run(args, disk=None, phase='live'):
         wait_log('gears: stopped', 5)
         enter('vkcube')
         wait_log('vkcube: swapchain ready', 8)
+        if args.gpu:
+            wait_log('KyroVK: first GPU frame complete', 8, 2)
         scenes = []
         for i in range(2):
             time.sleep(1.3)
@@ -287,6 +310,19 @@ def run(args, disk=None, phase='live'):
         assert sum(a != b for a,b in zip(*scenes)) > 5000, 'Vulkan scene stalled'
         type_keys(['q'])
         wait_log('Vulkan demo closed successfully.', 5)
+        if args.gpu:
+            for index, name in enumerate(('cube3d', '3d', 'gradient_demo', 'game'), 3):
+                enter(name)
+                wait_log('KyroVK: first GPU frame complete', 8, index)
+                time.sleep(.2)
+                shot = out / f'{name}.ppm'
+                qmp('screendump', {'filename': str(shot)})
+                pixels = shot.read_bytes().split(b'\n', 3)[-1]
+                assert len(set(pixels)) > 8, f'{name} has no visible scene'
+                type_keys(['q'])
+                time.sleep(.5)
+            assert 'GPU submission failed' not in log.read_text(errors='replace')
+            print('PASS six accelerated graphics apps')
         if args.user == 'root':
             enter('insmod hello')
             wait_log('Hello from the example', 5)

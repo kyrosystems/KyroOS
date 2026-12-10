@@ -20,25 +20,6 @@ static int isin(int d) {
 
 static int icos(int d) { return isin(d + 90); }
 
-static void draw_line_px(uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h,
-                         int x0, int y0, int x1, int y1, uint32_t color) {
-    int dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
-    int sx = (x0 < x1) ? 1 : -1;
-    int dy = (y1 >= y0) ? -(y1 - y0) : -(y0 - y1);
-    int sy = (y0 < y1) ? 1 : -1;
-    int err = dx + dy;
-
-    while (1) {
-        if (x0 >= 0 && (uint32_t)x0 < w && y0 >= 0 && (uint32_t)y0 < h) {
-            pixels[y0 * stride + x0] = color;
-        }
-        if (x0 == x1 && y0 == y1) break;
-        int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
-    }
-}
-
 int main(int argc, char **argv) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
         print("Usage: 3d\nRotating 3D wireframe cube demo; 'q' or Esc exits.\n");
@@ -65,7 +46,6 @@ int main(int argc, char **argv) {
     int angle_x = 0;
     uint32_t width = gfx_get_width();
     uint32_t height = gfx_get_height();
-    uint32_t stride = gfx_get_pitch() / 4;
     int cx = width / 2;
     int cy = height / 2;
 
@@ -81,8 +61,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        uint32_t *pixels = gfx_get_buffer();
-        memset(pixels, 0, height * stride * 4);
+        gfx_clear(0xff000000);
 
         angle_y = (angle_y + 3) % 360;
         angle_x = (angle_x + 2) % 360;
@@ -112,7 +91,7 @@ int main(int argc, char **argv) {
 
             uint32_t edge_col = 0x0000FF00; // Neon green
             if (i >= 8) edge_col = 0x0000FFFF; // Cyan
-            draw_line_px(pixels, stride, width, height, px1, py1, px2, py2, edge_col);
+            gfx_draw_line(px1, py1, px2, py2, edge_col);
         }
 
         gfx_draw_string(16, 16, "KyroOS 3D Wireframe Demo (q / Esc to quit)", 0xFFFFFFFF, 0xFF000000);

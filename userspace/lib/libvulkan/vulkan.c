@@ -60,6 +60,7 @@ void vkClearDepthBuffer(void) {
         g_db_width = w;
         g_db_height = h;
     }
+    if (kyrovk_depth(g_depth_buffer,UINT32_MAX)) return;
     kyrovk_fill(g_depth_buffer,(size_t)w*h,UINT32_MAX);
 }
 
@@ -75,8 +76,7 @@ void vkRasterizeTriangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVer
 void kyrovk_triangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3D *v2,
                      uint32_t *depth, bool normalized) {
     uint32_t w = gfx_get_width(), h = gfx_get_height(), pitch = gfx_get_pitch()/4;
-    uint32_t *fb = gfx_get_buffer();
-    if (!fb || !v0 || !v1 || !v2 || !w || !h || pitch < w) return;
+    if (!v0 || !v1 || !v2 || !w || !h || pitch < w) return;
     const VkVertex3D *verts[] = {v0,v1,v2};
     for (int i=0; i<3; i++)
         if (!__builtin_isfinite(verts[i]->z) || !(__builtin_fabsf(verts[i]->x)<1e8f) ||
@@ -88,6 +88,9 @@ void kyrovk_triangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3
 
     float area = edge_cross(x0, y0, x1, y1, x2, y2);
     if (area <= 0.0f) return;
+    if (kyrovk_enqueue(v0,v1,v2,depth,normalized)) return;
+    uint32_t *fb = gfx_get_buffer();
+    if (!fb) return;
     float scale = normalized ? 4294967040.0f : 65536.0f;
     float far_z = normalized ? 1.0f : 65535.0f;
 
@@ -105,6 +108,7 @@ void kyrovk_triangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3
     if (min_x > max_x || min_y > max_y) return;
 
     uint32_t color = v0->color;
+    bool gradient = normalized && (color != v1->color || color != v2->color);
     float start_px = (float)min_x + 0.5f;
     float start_py = (float)min_y + 0.5f;
 
@@ -134,7 +138,16 @@ void kyrovk_triangle(const VkVertex3D *v0, const VkVertex3D *v1, const VkVertex3
                     size_t idx = row_offset + (unsigned)x;
                     if (!depth || iz < depth[idx]) {
                         if (depth) depth[idx] = iz;
-                        row[x] = color;
+                        if (!gradient) row[x] = color;
+                        else {
+                            uint32_t rgb = 0xff000000u;
+                            for (int shift=0; shift<24; shift+=8) {
+                                float value = (w0*((color>>shift)&255) + w1*((v1->color>>shift)&255) +
+                                               w2*((v2->color>>shift)&255))*inv_area;
+                                rgb |= ((uint32_t)(value+.5f)&255)<<shift;
+                            }
+                            row[x] = rgb;
+                        }
                     }
                 }
             } else if (entered) break; // A triangle covers one interval per scanline.
@@ -180,6 +193,14 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice, VkPhysicalDe
     memset(pProperties, 0, sizeof(VkPhysicalDeviceProperties));
     pProperties->apiVersion = 0; // Native subset, no Vulkan conformance claim.
     pProperties->driverVersion = 2;
+    const kg_info *gpu = kyrovk_gpu();
+    if (gpu) {
+        pProperties->deviceType = gpu->type;
+        pProperties->vendorID = gpu->vendor;
+        pProperties->deviceID = gpu->device;
+        strncpy(pProperties->deviceName,gpu->name,sizeof(gpu->name));
+        return;
+    }
     pProperties->deviceType = 4; // VK_PHYSICAL_DEVICE_TYPE_CPU
     strncpy(pProperties->deviceName, g_phys_dev.name, 255);
 }
@@ -295,7 +316,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo) 
 
 // The native 2D and GL APIs draw to the same single-image surface as KyroVK.
 void kyrovk_present(void) {
-    if (!gfx_get_buffer()) return;
+    if (!gfx_get_width() || !gfx_get_height()) return;
     g_device.phys_dev = &g_phys_dev;
     g_queue.device = &g_device;
     g_swapchain.device = &g_device;

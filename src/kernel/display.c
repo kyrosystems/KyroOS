@@ -30,6 +30,11 @@ static surface_t *find(thread_t *owner, uint64_t pid) {
 long display_control(uint64_t op, void *data, uint64_t arg) {
     thread_t *self = get_current_thread();
     if (!self) return -EINVAL;
+    if (op == DISPLAY_GPU_INFO) return kg_control(op, data, arg);
+    if (op == DISPLAY_GPU_SUBMIT || op == DISPLAY_GPU_READ) {
+        if (server != self && !find(self, 0)) return -EPERM;
+        return kg_control(op, data, arg);
+    }
     if (op == DISPLAY_REGISTER) {
         if (server && server != self) return -EBUSY;
         /* Do not allow another user's process to capture an existing session. */
@@ -129,6 +134,7 @@ int display_poll(thread_t *thread, void *event) {
     return 1;
 }
 void display_release(thread_t *thread) {
+    kg_release(thread);
     if (server == thread) {
         server = 0;
         fb_release_graphics_owner(thread->id);

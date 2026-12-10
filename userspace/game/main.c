@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
       break;
 
     // Move
-    for (int i = snake_length; i > 0; i--) {
+    for (int i = snake_length < MAX_SNAKE_LENGTH ? snake_length : MAX_SNAKE_LENGTH-1; i > 0; i--) {
       snake[i] = snake[i - 1];
     }
     snake[0] = new_head;
@@ -111,20 +111,10 @@ int main(int argc, char **argv) {
       food.x = (seed / 65536) % cols;
       seed = seed * 1103515245 + 12345;
       food.y = (seed / 65536) % rows;
-    } else {
-      // Tail handling implicit if not growing:
-      // We shifted 0..length. previous tail at length-1 is discarded.
-      // Wait, if we didn't eat, we effectively just moved.
-      // If we DID eat, we incremented length, so strict new tail is at new
-      // index? No, standard array logic: Old: 0, 1, 2 (len=3) Shift: 1->2,
-      // 0->1. New->0. If eat: len=4. The item at 3 is old item at 2. Correct.
-      // If not eat: len=3. The item at 3 is old item at 2, but we ignore it.
-      // Correct.
     }
 
     // Draw
-    // Clear (black rects)
-    gfx_draw_rect(0, 0, width, height, 0x000000);
+    gfx_clear(0xff000000);
 
     // Food (Red)
     gfx_draw_rect(food.x * GRID_SIZE, food.y * GRID_SIZE, GRID_SIZE, GRID_SIZE,
@@ -136,10 +126,11 @@ int main(int argc, char **argv) {
                     GRID_SIZE, 0x00FF00);
     }
 
-    // Delay
-    syscall(SYS_GET_TICKS, 0, 0, 0);
-    for (volatile int k = 0; k < 200000; k++)
-      ;
+    char hud[32];
+    snprintf(hud,sizeof hud,"Score %d",score);
+    gfx_draw_string(6,4,hud,0xffffffff,0);
+    gfx_flip();
+    sleep_ms(50);
   }
 
   syscall(SYS_EXIT, 0, 0, 0);

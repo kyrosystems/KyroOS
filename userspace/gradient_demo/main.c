@@ -14,12 +14,7 @@ int main(int argc, char **argv) {
         while (gfx_poll_event(&event))
             if (event.type == GFX_EVENT_KEY_DOWN &&
                 (event.data1 == 27 || event.data1 == 'q' || event.data1 == 3)) return 0;
-        uint32_t *pixels = gfx_get_buffer();
-        uint32_t stride = gfx_get_pitch() / 4;
-        for (uint32_t y = 0; y < gfx_get_height(); y++)
-            for (uint32_t x = 0; x < gfx_get_width(); x++)
-                pixels[y * stride + x] = 0xff000000 | (((x + phase) & 255) << 16) |
-                    (((y + phase) & 255) << 8) | ((x + y + phase) & 255);
+        gfx_clear_gradient(0xff000000u | ((phase & 255u)*0x010101u),0x010001,0x000101);
         gfx_draw_string(12, 12, "Color cycling - Esc / q to close", 0xffffffff, 0xff18202a);
         gfx_flip();
         phase += 2;

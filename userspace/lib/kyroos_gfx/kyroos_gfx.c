@@ -33,6 +33,7 @@ int gfx_compositor_init(void) {
 }
 
 int gfx_init(void) {
+    kyrovk_cpu();
     raw_syscall(SYS_DISPLAY_CTL, DISPLAY_REGISTER, 0, 0);
     display_surface_info_t surface;
     if (raw_syscall(SYS_DISPLAY_CTL, DISPLAY_CREATE, (long)&surface, 0) == 0) {
@@ -67,6 +68,7 @@ int gfx_init(void) {
 }
 
 uint32_t *gfx_get_buffer(void) {
+    kyrovk_cpu();
     return backbuffer ? backbuffer : (uint32_t *)fb_info.buffer;
 }
 
@@ -83,10 +85,16 @@ uint32_t gfx_get_pitch(void) {
 }
 
 void gfx_clear(uint32_t color) {
-    if (!fb_info.buffer) return;
+    if (!fb_info.buffer || kyrovk_begin(color)) return;
     uint32_t *buf = gfx_get_buffer();
     size_t pixels = ((size_t)fb_info.pitch / 4) * fb_info.height;
     kyrovk_fill(buf,pixels,color);
+}
+
+void gfx_clear_gradient(uint32_t color, uint32_t dx, uint32_t dy) {
+    if (!fb_info.buffer) return;
+    kyrovk_begin(color);
+    kyrovk_gradient(color,dx,dy);
 }
 
 static bool s_clip_active = false;
@@ -116,6 +124,7 @@ void gfx_draw_pixel(uint32_t x, uint32_t y, uint32_t color) {
         if ((int32_t)x < s_clip_x0 || (int32_t)x >= s_clip_x1 ||
             (int32_t)y < s_clip_y0 || (int32_t)y >= s_clip_y1) return;
     }
+    if (kyrovk_point(x,y,color | 0xff000000u)) return;
     uint32_t *buf = gfx_get_buffer();
     uint32_t stride = fb_info.pitch / 4;
     buf[y * stride + x] = color;
@@ -137,6 +146,7 @@ void gfx_draw_rect(uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint
         if (ry1 > s_clip_y1) ry1 = s_clip_y1;
     }
     if (rx0 >= rx1 || ry0 >= ry1) return;
+    if (kyrovk_rect(rx0,ry0,rx1,ry1,color)) return;
 
     uint32_t *buf = gfx_get_buffer();
     uint32_t stride = fb_info.pitch / 4;
@@ -155,6 +165,10 @@ void gfx_draw_rect(uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint
 static inline int abs_val(int x) { return x < 0 ? -x : x; }
 
 void gfx_draw_line(int x0, int y0, int x1, int y1, uint32_t color) {
+    if (!s_clip_active && x0 >= 0 && y0 >= 0 && x1 >= 0 && y1 >= 0 &&
+        (unsigned)x0 < fb_info.width && (unsigned)x1 < fb_info.width &&
+        (unsigned)y0 < fb_info.height && (unsigned)y1 < fb_info.height &&
+        kyrovk_line(x0,y0,x1,y1,color)) return;
     int dx = abs_val(x1 - x0), sx = x0 < x1 ? 1 : -1;
     int dy = -abs_val(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy, e2;
@@ -175,6 +189,7 @@ void gfx_flip(void) {
 }
 
 int gfx_platform_present(void) {
+    kyrovk_finish(backbuffer);
     if (window_surface)
         return (int)raw_syscall(SYS_DISPLAY_CTL, DISPLAY_PRESENT, (long)backbuffer, 0);
     if (!fb_info.buffer || !backbuffer) return -1;
@@ -232,7 +247,7 @@ static void draw_codepoint(uint32_t x, uint32_t y, uint32_t code, uint32_t fg, u
     }
     if (x0 >= x1 || y0 >= y1) return;
 
-    uint32_t *pixels = gfx_get_buffer();
+    uint32_t *pixels = backbuffer;
     uint32_t stride = fb_info.pitch / 4;
     const uint8_t *glyph = font_aa[idx];
     uint32_t fg_solid = 0xFF000000u | (fg & 0x00FFFFFFu);
@@ -245,6 +260,8 @@ static void draw_codepoint(uint32_t x, uint32_t y, uint32_t code, uint32_t fg, u
         uint32_t *prow = pixels + (uint32_t)py * stride;
         for (int32_t px = x0; px < x1; px++) {
             unsigned alpha = grow[px - (int32_t)x];
+            if (bg && kyrovk_point(px,py,bg | 0xff000000u) && !alpha) continue;
+            if (alpha && kyrovk_point(px,py,(fg & 0x00ffffffu) | (alpha << 24))) continue;
             if (alpha == 0) {
                 if (bg) prow[px] = bg;
             } else if (alpha == 255) {
@@ -390,7 +407,7 @@ static const uint16_t cursor_border[16] = {
 };
 
 void gfx_draw_cursor(int x, int y) {
-    uint32_t *pixels = gfx_get_buffer();
+    uint32_t *pixels = backbuffer;
     if (!pixels) return;
     uint32_t stride = fb_info.pitch / 4;
     int w = (int)fb_info.width;
@@ -407,11 +424,12 @@ void gfx_draw_cursor(int x, int y) {
             uint16_t bit = (uint16_t)(1u << (15 - c));
             if (border & bit) {
                 if (px + 1 < w && py + 1 < h) {
-                    pixels[(uint32_t)(py + 1) * stride + (uint32_t)(px + 1)] = 0xFF0A0E14u;
+                    if (!kyrovk_point(px+1,py+1,0xFF0A0E14u))
+                        pixels[(uint32_t)(py + 1) * stride + (uint32_t)(px + 1)] = 0xFF0A0E14u;
                 }
-                row[px] = 0xFF000000u;
+                if (!kyrovk_point(px,py,0xFF000000u)) row[px] = 0xFF000000u;
             } else if (mask & bit) {
-                row[px] = 0xFFFFFFFFu;
+                if (!kyrovk_point(px,py,0xFFFFFFFFu)) row[px] = 0xFFFFFFFFu;
             }
         }
     }

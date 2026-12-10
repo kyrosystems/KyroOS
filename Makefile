@@ -4,7 +4,7 @@ LD = ld
 AS = nasm
 
 # skip inc on run/clean
-ifeq ($(filter run clean,$(MAKECMDGOALS))$(KEEP_BUILD),)
+ifeq ($(filter run run-gpu run-cpu clean,$(MAKECMDGOALS))$(KEEP_BUILD),)
 _BUILD_INC := $(shell \
 	current_build=$$(grep "#define KYROOS_VERSION_BUILD" src/include/version.h | sed 's/[^0-9]//g'); \
 	new_build=$$((current_build + 1)); \
@@ -37,12 +37,12 @@ K_SRCS = $(wildcard src/kernel/*.c)
 K_OBJS = $(patsubst src/kernel/%.c, $(BUILD_DIR)/kernel/%.o, $(K_SRCS))
 
 # qemu flags
-QEMU_FLAGS = -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
+QEMU_FLAGS = -machine accel=kvm:tcg -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
              -device e1000,netdev=net0 \
              -netdev user,id=net0,hostname=kyroos,dns=8.8.8.8 \
              -display sdl
 
-.PHONY: all clean run iso userspace modules
+.PHONY: all clean run run-gpu run-cpu iso userspace modules
 
 all: iso
 
@@ -52,8 +52,14 @@ userspace:
 modules:
 	+@set -e; for dir in $(dir $(wildcard modules/*/Makefile)); do $(MAKE) -C "$$dir"; done
 
-run: 
-	@qemu-system-x86_64 $(QEMU_FLAGS)
+run:
+	@python3 tools/kyrovk/run.py --auto -m 512M $(QEMU_FLAGS)
+
+run-gpu:
+	@python3 tools/kyrovk/run.py -m 512M $(QEMU_FLAGS)
+
+run-cpu:
+	@qemu-system-x86_64 -m 512M $(QEMU_FLAGS)
 
 iso: userspace modules $(BUILD_DIR)/kernel/kyroos.elf
 	@printf "NAME=KyroOS\nVERSION=%s\nCODENAME=%s\nBUILD=%s\nPRETTY_NAME=KyroOS %s %s\n" \

@@ -1,5 +1,6 @@
 #include <vulkan/vulkan.h>
 #include <kyroolib.h>
+#include <kyrovk.h>
 #include <kyroos_gfx.h>
 #include <math.h>
 #include <stdbool.h>
@@ -72,7 +73,7 @@ static inline uint32_t shade_color(uint32_t color, float intensity) {
 int main(int argc, char **argv) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
         print("Usage: vkcube\n");
-        print("KyroVK CPU 3D Spinning Cube Demo with Solid Shading and Depth Buffer.\n");
+        print("KyroVK 3D Spinning Cube Demo with Solid Shading and Depth Buffer.\n");
         print("Controls: 'q' or Esc to exit, Space to toggle wireframe/solid.\n");
         print_flush();
         return 0;
@@ -199,7 +200,7 @@ int main(int argc, char **argv) {
         // Top Vulkan Header
         gfx_draw_rect(0, 0, screen_w, 42, 0xFF1A202C);
         gfx_draw_rect(0, 41, screen_w, 2, 0xFFE03131); // Vulkan Red accent line
-        gfx_draw_string(24, 14, "KyroVK CPU - 3D Spinning Cube", 0xFFFFFFFF, 0);
+        gfx_draw_string(24, 14, "KyroVK - 3D Spinning Cube", 0xFFFFFFFF, 0);
         gfx_draw_string(screen_w - 300, 14, "[ Q/Esc: Exit | Space: Toggle ]", 0xFFA0AEC0, 0);
 
         // Rotation angles
@@ -246,7 +247,7 @@ int main(int argc, char **argv) {
             proj[i].z = z_proj;
         }
 
-        // Draw Solid Shaded Faces with Vulkan Software Rasterizer & Depth Buffer
+        // Draw Solid Shaded Faces with KyroVK & Depth Buffer
         if (solid_mode) {
             for (int t = 0; t < 12; t++) {
                 const cube_triangle_t *tri = &cube_triangles[t];
@@ -304,7 +305,7 @@ int main(int argc, char **argv) {
         snprintf(hud_buf, sizeof(hud_buf), "FPS: %d (%d ms/frame)", fps, frame_time_ms);
         gfx_draw_string(hud_x + 12, hud_y + 12, hud_buf, 0xFF48BB78, 0); // Green
 
-        gfx_draw_string(hud_x + 12, hud_y + 34, "Driver: KyroVK Software CPU", 0xFFE2E8F0, 0);
+        gfx_draw_string(hud_x + 12, hud_y + 34, kyrovk_gpu() ? "Driver: KyroVK Host Vulkan" : "Driver: KyroVK Software CPU", 0xFFE2E8F0, 0);
 
         snprintf(hud_buf, sizeof(hud_buf), "Pipeline: %s (Depth: Z-Buffer 32b)", solid_mode ? "Solid Shaded" : "Wireframe");
         gfx_draw_string(hud_x + 12, hud_y + 56, hud_buf, 0xFFA0AEC0, 0);

@@ -1,6 +1,7 @@
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <kyroolib.h>
+#include <kyrovk.h>
 #include <kyroos_gfx.h>
 #include <math.h>
 
@@ -47,10 +48,11 @@ static void draw(const gear *g, float x, float y, float angle, float r, float b,
 
 int main(int argc, char **argv) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        print("gears - KyroOS software OpenGL demo. Press Q or Esc to exit. Use --bench for 24 frames.\n");
+        print("gears - KyroOS OpenGL demo. Press Q or Esc to exit. Use --bench for 24 frames or --long for 240.\n");
         return 0;
     }
-    bool benchmark = argc == 2 && !strcmp(argv[1],"--bench");
+    unsigned benchmark = argc != 2 ? 0 : !strcmp(argv[1],"--bench") ? 24 :
+                         !strcmp(argv[1],"--long") ? 240 : 0;
     unsigned total = 0;
     if (argc == 2 && !strcmp(argv[1],"--check")) {
         const GLdouble id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}, zero[16] = {0};
@@ -82,7 +84,7 @@ int main(int argc, char **argv) {
     uint64_t start = get_ticks(), last = start, sample = start;
     unsigned frames = 0, fps = 0;
     gfx_event_t ev;
-    print("gears: software GL ready\n");
+    print(kyrovk_gpu() ? "gears: Vulkan GPU ready\n" : "gears: software GL ready\n");
     for (;;) {
         while (gfx_poll_event(&ev) > 0) {
             if (ev.type == GFX_EVENT_KEY_DOWN &&
@@ -109,14 +111,14 @@ int main(int argc, char **argv) {
         snprintf(label, sizeof(label), "KyroOS GL   %u fps   %u ms    Q / Esc to quit", fps, (unsigned)(now-last)*10);
         gfx_draw_string(14, 12, label, 0xffeff5ff, 0);
         glSwapBuffers();
-        if (benchmark && ++total == 24) {
+        if (benchmark && ++total == benchmark) {
             unsigned ticks = (unsigned)(get_ticks()-start);
-            printf("GEARS_BENCH %ux%u frames=%u ticks=%u fps_x100=%u\n",
-                   w,h,total,ticks,ticks ? total*10000/ticks : 0);
+            printf("GEARS_BENCH %ux%u frames=%u ticks=%u fps_x100=%u gpu_frames=%u\n",
+                   w,h,total,ticks,ticks ? total*10000/ticks : 0,kyrovk_completed());
             print_flush();
             return 0;
         }
         last = now;
-        if (get_ticks() == now) sleep_ms(10);
+        if (!benchmark && get_ticks() == now) sleep_ms(10);
     }
 }

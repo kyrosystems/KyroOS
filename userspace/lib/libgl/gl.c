@@ -147,7 +147,8 @@ int glInitKyroOS(void) {
 
 void glClear(GLbitfield mask) {
     if (mask & GL_COLOR_BUFFER_BIT) gfx_clear(gl_ctx.clear_color);
-    if ((mask & GL_DEPTH_BUFFER_BIT) && gl_ctx.depth_buffer)
+    if ((mask & GL_DEPTH_BUFFER_BIT) && gl_ctx.depth_buffer &&
+        !kyrovk_depth(gl_ctx.depth_buffer,gl_ctx.clear_depth))
         kyrovk_fill(gl_ctx.depth_buffer,(size_t)gl_ctx.width*gl_ctx.height,gl_ctx.clear_depth);
 }
 

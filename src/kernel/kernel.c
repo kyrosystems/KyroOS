@@ -100,6 +100,8 @@ void kmain_x64(void) {
     syscall_audit_table(); // verify dispatch table covers the ABI registry
     // Initialize PCI and enumerate devices
     pci_enumerate();
+    extern void kg_init(void);
+    kg_init();
 
     // network stack initialization
     ip_init();

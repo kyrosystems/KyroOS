@@ -1,4 +1,5 @@
 #include <kyroolib.h>
+#include <kyrovk.h>
 #include <procinfo.h>
 
 int main(int argc, char **argv) {
@@ -27,7 +28,10 @@ int main(int argc, char **argv) {
     printf("  \033[1;33mPCI Location\033[0m  : %02x:%02x.%x (Vendor: 0x%04x, Device: 0x%04x)\n",
            info.bus, info.slot, info.func, info.vendor_id, info.device_id);
 
-    print("  Renderer      : KyroVK (software, CPU)\n");
+    const kg_info *gpu = kyrovk_gpu();
+    if (gpu) printf("  Renderer      : KyroVK host Vulkan / %s (%04x:%04x)\n",
+                    gpu->name,gpu->vendor,gpu->device);
+    else print("  Renderer      : KyroVK (software, CPU)\n");
     uint64_t vram_mb = info.vram_size_bytes / (1024 * 1024);
     if (vram_mb >= 1024) {
         printf("  \033[1;33mPCI aperture  \033[0m: %llu MB (~%llu GB)\n", vram_mb, vram_mb / 1024);

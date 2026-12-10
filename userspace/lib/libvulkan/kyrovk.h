@@ -3,7 +3,20 @@
 #include <vulkan/vulkan.h>
 #include <stdbool.h>
 
-// Private bridge between native surfaces, GL and the software Vulkan queue.
+#include <kyro_gpu.h>
+
+const kg_info *kyrovk_gpu(void);
+unsigned kyrovk_completed(void);
+bool kyrovk_begin(uint32_t color);
+bool kyrovk_depth(uint32_t *depth, uint32_t clear);
+void kyrovk_cpu(void);
+bool kyrovk_line(int x, int y, int x1, int y1, uint32_t color);
+void kyrovk_gradient(uint32_t color, uint32_t dx, uint32_t dy);
+bool kyrovk_point(unsigned x, unsigned y, uint32_t color);
+bool kyrovk_rect(int x, int y, int right, int bottom, uint32_t color);
+bool kyrovk_enqueue(const VkVertex3D *a, const VkVertex3D *b, const VkVertex3D *c,
+                    uint32_t *depth, bool normalized);
+void kyrovk_finish(uint32_t *buffer);
 int gfx_platform_present(void);
 void kyrovk_present(void);
 void kyrovk_triangle(const VkVertex3D *a, const VkVertex3D *b, const VkVertex3D *c,
