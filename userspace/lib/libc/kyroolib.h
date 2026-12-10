@@ -107,7 +107,7 @@ static inline int nanosleep(const struct timespec *req, struct timespec *rem) {
 static inline int poll(struct pollfd *fds, nfds_t n, int timeout) {
   return syscall(SYS_POLL, (uintptr_t)fds, n, timeout);
 }
-static inline int getpeername(int fd, struct sockaddr_in *addr, socklen_t *len) {
+static inline int getpeername(int fd, void *addr, socklen_t *len) {
   return syscall(SYS_GETPEERNAME, fd, (uintptr_t)addr, (uintptr_t)len);
 }
 static inline int getsockopt(int fd, int level, int opt, void *val, socklen_t *len) {
@@ -414,7 +414,7 @@ static inline int exec(const char *path, char **argv, int argc) {
 static inline int socket(int domain, int type, int protocol) {
   return (int)syscall(SYS_SOCKET, (uint64_t)domain, (uint64_t)type, (uint64_t)protocol);
 }
-static inline int bind(int sockfd, const struct sockaddr_in *addr, size_t addrlen) {
+static inline int bind(int sockfd, const void *addr, size_t addrlen) {
   return (int)syscall(SYS_BIND, (uint64_t)sockfd, (uint64_t)addr, (uint64_t)addrlen);
 }
 static inline int listen(int sockfd, int backlog) {
@@ -423,7 +423,7 @@ static inline int listen(int sockfd, int backlog) {
 static inline int accept(int sockfd, struct sockaddr_in *addr, size_t *addrlen) {
   return (int)syscall(SYS_ACCEPT, (uint64_t)sockfd, (uint64_t)addr, (uint64_t)addrlen);
 }
-static inline int connect(int sockfd, const struct sockaddr_in *addr, size_t addrlen) {
+static inline int connect(int sockfd, const void *addr, size_t addrlen) {
   return (int)syscall(SYS_CONNECT, (uint64_t)sockfd, (uint64_t)addr, (uint64_t)addrlen);
 }
 
@@ -439,12 +439,12 @@ static inline int recv(int sockfd, void *buf, size_t len, int /*flags*/) {
 }
 
 static inline int sendto(int sockfd, const void *buf, size_t len, int flags,
-                         const struct sockaddr_in *addr, socklen_t addrlen) {
+                         const void *addr, socklen_t addrlen) {
     return (int)_sys(SYS_SENDTO, sockfd, (long)buf, len, flags, (long)addr, addrlen);
 }
 
 static inline int recvfrom(int sockfd, void *buf, size_t len, int flags,
-                            struct sockaddr_in *addr, socklen_t *addrlen) {
+                            void *addr, socklen_t *addrlen) {
     return (int)_sys(SYS_RECVFROM, sockfd, (long)buf, len, flags, (long)addr, (long)addrlen);
 }
 
@@ -628,7 +628,7 @@ static inline int fstat(int fd, struct stat *st) {
 static inline int shutdown(int fd, int how) {
   return (int)_sys(SYS_SOCK_SHUTDOWN, fd, how, 0, 0, 0, 0);
 }
-static inline int getsockname(int fd, struct sockaddr_in *addr, socklen_t *addrlen) {
+static inline int getsockname(int fd, void *addr, socklen_t *addrlen) {
   return (int)_sys(SYS_GETSOCKNAME, fd, (long)addr, (long)addrlen, 0, 0, 0);
 }
 

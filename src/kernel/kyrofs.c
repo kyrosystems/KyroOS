@@ -15,6 +15,7 @@ typedef struct kyrofs_ino_dirent {
     vfs_node_t node;
     unsigned opens;
     bool unlinked;
+    bool boot_file;
     struct vfs_node *parent;
     struct kyrofs_ino_dirent *next;
 } kyrofs_ino_dirent_t;
@@ -25,6 +26,9 @@ typedef struct {
     uint32_t capacity;
 } kyrofs_file_content_t;
 
+static bool persistent(vfs_node_t *node);
+static int checkpoint(vfs_node_t *node);
+static void release_unlinked(kyrofs_ino_dirent_t *entry);
 static int kyrofs_mkdir(vfs_node_t *node, char *name, uint16_t mode);
 static int kyrofs_create(vfs_node_t *node, char *name, uint16_t mode);
 static int kyrofs_remove(vfs_node_t *node, char *name);
@@ -41,20 +45,7 @@ uint64_t kyrofs_get_total_bytes_used(void) {
 static void kyrofs_close(vfs_node_t *node);
 static void kyrofs_open(vfs_node_t *node, int flags) {
     ((kyrofs_ino_dirent_t *)node)->opens++;
-    if (node->flags & VFS_FILE) {
-        if (flags & O_TRUNC) {
-            kyrofs_file_content_t *fc = (kyrofs_file_content_t *)node->ptr;
-            if (fc) {
-                if (fc->content) kfree(fc->content);
-                fc->content = NULL;
-                if (g_kyrofs_total_bytes_used >= fc->size) g_kyrofs_total_bytes_used -= fc->size;
-                else g_kyrofs_total_bytes_used = 0;
-                fc->size = 0;
-                fc->capacity = 0;
-            }
-            node->length = 0;
-        }
-    }
+    (void)flags; // O_TRUNC is checked by sys_open before publishing the fd.
 }
 
 static uint32_t kyrofs_read(vfs_node_t *node, uint64_t offset, uint32_t size, uint8_t *buffer) {
@@ -87,6 +78,18 @@ static uint32_t kyrofs_write(vfs_node_t *node, uint64_t offset, uint32_t size, u
         fc->content = new_cont;
         fc->capacity = new_cap;
     }
+    kyrofs_ino_dirent_t *entry=(void *)node;
+    uint32_t old_size=fc->size;
+    uint32_t overlap=offset<old_size ? old_size-offset : 0;
+    if (overlap>size) overlap=size;
+    uint8_t *saved=NULL;
+    if (persistent(node) && overlap) {
+        saved=kmalloc(overlap);
+        if (!saved) return (uint32_t)-ENOMEM;
+        memcpy(saved,fc->content+offset,overlap);
+    }
+    bool was_boot=entry->boot_file;
+    entry->boot_file=false;
     if (offset > fc->size) memset(fc->content + fc->size, 0, offset - fc->size);
     memcpy(fc->content + offset, buffer, size);
     if (req > fc->size) {
@@ -94,7 +97,15 @@ static uint32_t kyrofs_write(vfs_node_t *node, uint64_t offset, uint32_t size, u
         fc->size = req;
     }
     node->length = fc->size;
-    return size;
+    int rc=checkpoint(node);
+    if (rc) {
+        if (saved) memcpy(fc->content+offset,saved,overlap);
+        g_kyrofs_total_bytes_used-=fc->size-old_size;
+        fc->size=node->length=old_size;
+        entry->boot_file=was_boot;
+    }
+    if (saved) kfree(saved);
+    return rc ? (uint32_t)rc : size;
 }
 
 static vfs_node_t *kyrofs_finddir(vfs_node_t *node, char *name) {
@@ -177,7 +188,13 @@ int kyrofs_create_node(vfs_node_t *parent, char *name, uint32_t flags) {
     new_de->parent = parent;
     new_de->next = (kyrofs_ino_dirent_t *)parent->ptr;
     parent->ptr = new_de;
-    return 0;
+    int rc=checkpoint(&new_de->node);
+    if (rc) {
+        parent->ptr=new_de->next;
+        new_de->unlinked=true;
+        release_unlinked(new_de);
+    }
+    return rc;
 }
 
 static int kyrofs_mkdir(vfs_node_t *node, char *name, uint16_t mode) {
@@ -215,6 +232,8 @@ static int kyrofs_remove(vfs_node_t *node, char *name) {
     kyrofs_ino_dirent_t *victim = *link;
     if (victim->node.flags & VFS_DIRECTORY) return -EISDIR;
     *link = victim->next;
+    int rc=checkpoint(node);
+    if (rc) { *link=victim; return rc; }
     victim->unlinked = true;
     release_unlinked(victim);
     return 0;
@@ -230,8 +249,19 @@ int kyrofs_truncate(vfs_node_t *node, uint64_t len) {
         uint8_t zero = 0;
         return kyrofs_write(node,len-1,1,&zero) == 1 ? 0 : -ENOSPC;
     }
-    g_kyrofs_total_bytes_used -= fc->size - len;
+    if (fc->size==len) return 0;
+    kyrofs_ino_dirent_t *entry=(void *)node;
+    bool was_boot=entry->boot_file;
+    uint32_t old_size=fc->size;
+    entry->boot_file=false;
     fc->size = node->length = len;
+    int rc=checkpoint(node);
+    if (rc) {
+        fc->size=node->length=old_size;
+        entry->boot_file=was_boot;
+        return rc;
+    }
+    g_kyrofs_total_bytes_used -= old_size - len;
     return 0;
 }
 
@@ -259,17 +289,36 @@ int kyrofs_rename(char *from, char *to) {
     int rc = may_move(src,old);
     if (!rc) rc = may_move(dst,victim);
     if (rc || old == victim) return rc;
-    if (victim && (rc = kyrofs_remove(dst,b))) return rc;
     kyrofs_ino_dirent_t **link = (void *)&src->ptr;
     while (*link && &(*link)->node != old) link = &(*link)->next;
     if (!*link) return -ENOENT;
-    kyrofs_ino_dirent_t *entry = *link;
-    *link = entry->next;
+    kyrofs_ino_dirent_t *entry = *link, *after=entry->next;
+    *link=after;
+    kyrofs_ino_dirent_t **other=(void *)&dst->ptr, *removed=(void *)victim;
+    if (removed) {
+        while (*other!=removed) other=&(*other)->next;
+        *other=removed->next;
+    }
+    bool was_boot=entry->boot_file;
+    entry->boot_file=false;
     strcpy(entry->node.name,b);
-    entry->parent = dst;
-    entry->next = dst->ptr;
-    dst->ptr = entry;
-    return 0;
+    entry->parent=dst;
+    entry->next=dst->ptr;
+    dst->ptr=entry;
+    rc=checkpoint(persistent(src) ? src : dst);
+    if (rc) {
+        dst->ptr=entry->next;
+        if (removed) *other=removed;
+        entry->next=after;
+        *link=entry;
+        entry->parent=src;
+        strcpy(entry->node.name,a);
+        entry->boot_file=was_boot;
+    } else if (removed) {
+        removed->unlinked=true;
+        release_unlinked(removed);
+    }
+    return rc;
 }
 
 static int kyrofs_rmdir(vfs_node_t *node, char *name, uint16_t mode) {
@@ -281,6 +330,11 @@ static int kyrofs_rmdir(vfs_node_t *node, char *name, uint16_t mode) {
             if (!(cur->node.flags & VFS_DIRECTORY)) return -1;
             if (cur->node.ptr != NULL) return -1;
             if (prev) prev->next = cur->next; else node->ptr = cur->next;
+            int rc=checkpoint(node);
+            if (rc) {
+                if (prev) prev->next=cur; else node->ptr=cur;
+                return rc;
+            }
             kfree(cur);
             return 0;
         }
@@ -297,7 +351,7 @@ static int kyrofs_stat(vfs_node_t *node, struct stat *stat_buf) {
     if (node->flags & VFS_FILE) stat_buf->st_mode |= S_IFREG;
     else if (node->flags & VFS_DIRECTORY) stat_buf->st_mode |= S_IFDIR;
     else if (node->flags & VFS_CHARDEVICE) stat_buf->st_mode |= S_IFREG;
-    stat_buf->st_mode |= (node->mode ? (node->mode & 0777) : 0755);
+    stat_buf->st_mode |= node->mode & 01777;
     stat_buf->st_uid = node->uid;
     stat_buf->st_gid = node->gid;
     return 0;
@@ -360,6 +414,8 @@ int kyrofs_add_file(const char *full_path, void *data, uint32_t size) {
     if (kyrofs_write(file_node, 0, size, (uint8_t *)data) != size) return -1;
     if (!strncmp(full_path, "/bin/", 5) || !strncmp(full_path, "/usr/bin/", 9) ||
         !strncmp(full_path, "/usr/local/bin/", 15)) file_node->mode = 0755;
+    if (!strcmp(full_path,"/etc/shadow")) file_node->mode=0600;
+    ((kyrofs_ino_dirent_t *)file_node)->boot_file=true;
     file_node->length = size;
     return 0;
 }
@@ -370,6 +426,7 @@ void kyrofs_init(struct limine_module_response *mod_resp) {
     memset(root_node, 0, sizeof(kyrofs_ino_dirent_t));
     strncpy(root_node->node.name, "/", 2);
     root_node->node.flags = VFS_DIRECTORY;
+    root_node->node.mode = 0755;
     root_node->node.inode = vfs_get_next_inode();
     root_node->node.finddir = kyrofs_finddir;
     root_node->node.readdir = kyrofs_readdir;
@@ -398,6 +455,8 @@ void kyrofs_init(struct limine_module_response *mod_resp) {
     if (tmp) tmp->mode = 01777;
     vfs_node_t *home = vfs_resolve_path(vfs_root, "/home/user");
     if (home) { home->uid = 1000; home->gid = 1000; home->mode = 0755; }
+    vfs_node_t *kyro_home = vfs_resolve_path(vfs_root,"/home/kyro");
+    if (kyro_home) { kyro_home->uid=1000; kyro_home->gid=1000; kyro_home->mode=0750; }
     vfs_node_t *root_home = vfs_resolve_path(vfs_root, "/root");
     if (root_home) root_home->mode = 0700;
     kyrofs_create_dir_recursive(vfs_root, "/proc");
@@ -422,6 +481,8 @@ void kyrofs_init(struct limine_module_response *mod_resp) {
 }
 
 vfs_node_t *get_kyrofs_root(void) { return root_node ? &root_node->node : NULL; }
+
+#include "kyrofs_root.inc"
 
 static vfs_node_t *kd_device = NULL;
 static uint32_t kd_part_lba = 0;

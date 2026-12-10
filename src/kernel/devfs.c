@@ -53,7 +53,10 @@ uint32_t urandom_read(vfs_node_t *node, uint64_t offset, uint32_t size,
   (void)node;
   (void)offset;
   if (!buffer || size == 0) return 0;
-  random_get_bytes(buffer, size);
+  // Bound synchronous device work per read. Callers may request more in a loop.
+  if (size > 4096) size = 4096;
+  int rc = random_get_bytes(buffer, size);
+  if (rc) return (uint32_t)rc;
   return size;
 }
 
@@ -176,7 +179,10 @@ int devfs_mount(vfs_node_t *mount_point, vfs_node_t *device_node) {
   if (tty_node) devfs_register_device("tty", tty_node);
 
   vfs_node_t *urandom_node = create_basic_node("urandom", VFS_CHARDEVICE, urandom_read, NULL);
-  if (urandom_node) devfs_register_device("urandom", urandom_node);
+  if (urandom_node) {
+    urandom_node->mode = 0444;
+    devfs_register_device("urandom", urandom_node);
+  }
 
   vfs_node_t *null_node = create_basic_node("null", VFS_CHARDEVICE, null_read, null_write);
   if (null_node) devfs_register_device("null", null_node);

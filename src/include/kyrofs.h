@@ -97,6 +97,9 @@ typedef struct {
 } kyrofs_inode_info_t;
 
 void kyrofs_init(struct limine_module_response *mod_resp);
+int kyrofs_restore_root(void);
+int kyrofs_has_disk_root(void);
+int kyrofs_setattr(vfs_node_t *n, uint32_t uid, uint32_t gid, uint16_t mode);
 int kyrofs_rename(char *from, char *to);
 int kyrofs_truncate(vfs_node_t *node, uint64_t len);
 int kyrofs_add_file(const char *full_path, void *data, uint32_t size);

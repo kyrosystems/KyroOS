@@ -84,7 +84,7 @@ void sock_udp_receive_packet_handler(net_dev_t *net_dev, const ipv4_header_t *ip
     uint64_t iflags = spinlock_acquire_irqsave(&sock_lock);
     socket_t *sock = active_sockets;
     while (sock) {
-        if (sock->protocol == IPPROTO_UDP &&
+        if (sock->domain == AF_INET && sock->protocol == IPPROTO_UDP &&
             sock->local_addr.sin_port == udp_hdr->dest_port) {
             uint32_t ip = __builtin_bswap32(ip_hdr->src_ip);
             if (sock->state == SOCK_STATE_CONNECTED &&
@@ -144,7 +144,7 @@ void sock_handle_incoming_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr
 
 /* ── sock_create ─────────────────────────────────────────────────────────── */
 socket_t *sock_create(int domain, int type, int protocol) {
-    if (domain != AF_INET) {
+    if (domain != AF_INET && !(domain == AF_INET6 && type == SOCK_DGRAM)) {
         klog(LOG_ERROR, "SOCKET: Unsupported domain %d", domain);
         return NULL;
     }
@@ -161,6 +161,7 @@ socket_t *sock_create(int domain, int type, int protocol) {
     memset(sock, 0, sizeof(socket_t));
 
     sock->domain   = domain;
+    sock->local_addr.sin_family = domain;
     sock->type     = type;
     sock->protocol = is_tcp ? IPPROTO_TCP : (is_udp ? IPPROTO_UDP : protocol);
     sock->state    = SOCK_STATE_CREATED;
@@ -190,14 +191,15 @@ socket_t *sock_create(int domain, int type, int protocol) {
 
 /* ── sock_bind ───────────────────────────────────────────────────────────── */
 int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
-    if (!sock || !addr || addr->sin_family != AF_INET || sock->state != SOCK_STATE_CREATED)
+    if (!sock || !addr || addr->sin_family != sock->domain || sock->state != SOCK_STATE_CREATED)
         return -EINVAL;
     uint64_t flags = spinlock_acquire_irqsave(&sock_lock);
     sockaddr_in_t local = *addr;
     for (unsigned i = 0; i < 16384; i++) {
         if (!addr->sin_port) local.sin_port = __builtin_bswap16(49152 + i);
         socket_t *other = active_sockets;
-        while (other && (other == sock || other->protocol != sock->protocol ||
+        while (other && (other == sock || other->domain != sock->domain ||
+               other->protocol != sock->protocol ||
                other->local_addr.sin_port != local.sin_port)) other = other->next;
         if (!other) {
             sock->local_addr = local;
@@ -212,7 +214,7 @@ int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
 }
 
 static int autobind(socket_t *sock) {
-    sockaddr_in_t local = {.sin_family = AF_INET};
+    sockaddr_in_t local = {.sin_family = sock->domain};
     return sock->state == SOCK_STATE_CREATED ? sock_bind(sock, &local) : 0;
 }
 
@@ -223,6 +225,7 @@ int sock_connect(socket_t *sock, const sockaddr_in_t *addr) {
     if (sock->protocol == IPPROTO_UDP) {
         int rc = autobind(sock);
         if (rc) return rc;
+        if (sock->domain == AF_INET6) sock->local_addr.sin_addr = 1;
         memcpy(&sock->remote_addr, addr, sizeof(sockaddr_in_t));
         sock->state = SOCK_STATE_CONNECTED;
         return 0;
@@ -277,6 +280,28 @@ int sock_recv(socket_t *sock, void *buf, size_t len, int flags) {
     return -1;
 }
 
+// Only ::1 is routable for AF_INET6. Deliver locally without generating an
+// IPv4 packet and keep IPv4 and IPv6 port spaces completely separate.
+static int udp6_loopback(socket_t *sock, const void *buf, size_t len, uint16_t port) {
+    if (!port) return -EINVAL;
+    if (len > 4096) return -EMSGSIZE;
+    int rc = autobind(sock);
+    if (rc) return rc;
+    uint64_t flags = spinlock_acquire_irqsave(&sock_lock);
+    for (socket_t *dst = active_sockets; dst; dst = dst->next) {
+        if (dst->domain != AF_INET6 || dst->protocol != IPPROTO_UDP ||
+            dst->local_addr.sin_port != port || dst->state == SOCK_STATE_CLOSED)
+            continue;
+        if (dst->state == SOCK_STATE_CONNECTED &&
+            dst->remote_addr.sin_port != sock->local_addr.sin_port) continue;
+        if (enqueue_locked(dst, buf, len, 1, __builtin_bswap16(sock->local_addr.sin_port)))
+            waitqueue_wakeup_all(&dst->waiting_threads);
+        break;
+    }
+    spinlock_release_irqrestore(&sock_lock, flags);
+    return (int)len;
+}
+
 /* ── Datagram send with explicit destination (sendto) ─────────────────── */
 int sock_sendto(socket_t *sock, const void *buf, size_t len, int flags,
                 const sockaddr_in_t *dest_addr) {
@@ -287,6 +312,10 @@ int sock_sendto(socket_t *sock, const void *buf, size_t len, int flags,
         uint32_t dest = dest_addr ? dest_addr->sin_addr : sock->remote_addr.sin_addr;
         uint16_t dport = dest_addr ? dest_addr->sin_port : sock->remote_addr.sin_port;
         if (dest == 0) return -EDESTADDRREQ;
+        if (sock->domain == AF_INET6) {
+            if (dest != 1) return -ENETUNREACH;
+            return udp6_loopback(sock, buf, len, dport);
+        }
         if (!network_devices) return -ENETDOWN;
         if (len > 1472) return -EMSGSIZE;
         int rc = autobind(sock);
@@ -333,7 +362,7 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
 
                 if (src_addr) {
                     memset(src_addr, 0, sizeof(sockaddr_in_t));
-                    src_addr->sin_family = AF_INET;
+                    src_addr->sin_family = sock->domain;
                     src_addr->sin_port   = __builtin_bswap16(src_port);
                     src_addr->sin_addr   = src_ip;
                 }

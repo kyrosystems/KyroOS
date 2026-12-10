@@ -9,6 +9,7 @@
 
 // Socket domains
 #define AF_INET     2   // IPv4 Internet protocols
+#define AF_INET6   10   // IPv6 Internet protocols
 
 // Socket types
 #define SOCK_STREAM 1   // Sequenced, reliable, connection-based byte streams (TCP)
@@ -55,6 +56,17 @@ typedef struct sockaddr_in {
     uint32_t sin_addr;   // IP address (in network byte order)
     uint8_t  sin_zero[8]; // Zero this for sockaddr_in compatibility
 } __attribute__((packed)) sockaddr_in_t;
+
+struct in6_addr {
+    uint8_t s6_addr[16];
+};
+typedef struct sockaddr_in6 {
+    uint16_t sin6_family;
+    uint16_t sin6_port;
+    uint32_t sin6_flowinfo;
+    struct in6_addr sin6_addr;
+    uint32_t sin6_scope_id;
+} sockaddr_in6_t;
 
 #include "tcp.h" // For tcp_tcb_t
 

@@ -11,8 +11,8 @@ APPS = $(patsubst %/main.c,%,$(wildcard */main.c))
 BIN_DIR = ../build/isodir/bin
 
 # Library objects
-LIBC_OBJS = lib/libc/posix.o lib/libc/chk.o lib/libc/errno.o lib/libc/print.o lib/libc/puts.o \
-            lib/libc/stdlib.o lib/libc/string.o lib/libc/strlen.o lib/libc/dns.o lib/libc/math.o lib/libc/stdio.o
+LIBC_OBJS = lib/libc/account.o lib/monocypher/monocypher.o lib/libc/posix.o lib/libc/chk.o lib/libc/errno.o lib/libc/print.o lib/libc/puts.o \
+            lib/libc/stdlib.o lib/libc/string.o lib/libc/strlen.o lib/libc/dns.o lib/libc/inet.o lib/libc/math.o lib/libc/stdio.o
 GFX_OBJS  = $(patsubst %.c,%.o,$(wildcard lib/kyroos_gfx/*.c))
 TUI_OBJS  = $(patsubst %.c,%.o,$(wildcard lib/tui/*.c))
 GL_OBJS   = $(patsubst %.c,%.o,$(wildcard lib/libgl/*.c))
@@ -31,7 +31,7 @@ libs: $(LIB_OBJS)
 sdk-objects:
 	@echo $(LIB_OBJS)
 
-%.o: %.c Makefile $(wildcard lib/libc/*.h lib/kyroos_gfx/*.h lib/libvulkan/*.h lib/libvulkan/vulkan/*.h lib/libgl/GL/*.h ../src/include/*.h)
+%.o: %.c Makefile $(wildcard lib/monocypher/*.h lib/libc/*.h lib/libc/arpa/*.h lib/libc/netinet/*.h lib/kyroos_gfx/*.h lib/libvulkan/*.h lib/libvulkan/vulkan/*.h lib/libgl/GL/*.h ../src/include/*.h)
 	@echo "Compiling $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 

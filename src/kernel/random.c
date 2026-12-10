@@ -1,75 +1,64 @@
 #include "random.h"
 #include "kstring.h"
 #include "log.h"
-#include <stddef.h>
-#include <stdint.h>
+#include "errno.h"
+#include "virtio_rng.h"
 
-static int rng_available = -1;
+static int has_rdrand = -1;
+
+static int rdrand_supported(void) {
+    uint32_t eax = 1, ebx, ecx = 0, edx;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    return (ecx & (1u << 30)) != 0;
+}
 
 void random_init(void) {
-    uint32_t eax, ebx, ecx, edx;
-    eax = 1;
-    ecx = 0;
-    __asm__ __volatile__("cpuid"
-                         : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
-    rng_available = (ecx & (1U << 30)) != 0;
-    if (!rng_available)
-        klog(LOG_ERROR, "RNG: RDRAND unavailable; secure random output disabled.");
+    has_rdrand = rdrand_supported();
+    if (virtio_rng_init() == 0)
+        klog(LOG_INFO, "RNG: VirtIO-RNG ready");
+    else if (has_rdrand)
+        klog(LOG_INFO, "RNG: RDRAND ready");
+    else
+        klog(LOG_ERROR, "RNG: no secure source, /dev/urandom reads fail");
 }
 
-static uint64_t prng_state = 0x853c49e6748fea9bULL;
-
-static inline uint64_t rdtsc_fallback(void) {
-    uint32_t lo, hi;
-    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
-}
-
-void random_add_entropy(uint64_t entropy_value) {
-    prng_state ^= (entropy_value * 0x9e3779b97f4a7c15ULL) ^ rdtsc_fallback();
-}
-
-static uint64_t splitmix64_next(void) {
-    prng_state += 0x9e3779b97f4a7c15ULL;
-    uint64_t z = prng_state;
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-static uint64_t random_word(void) {
-    if (rng_available < 0) random_init();
-
-    if (rng_available) {
-        for (unsigned int attempt = 0; attempt < 16; attempt++) {
-            uint64_t value;
-            unsigned char ok;
-            __asm__ __volatile__("rdrand %0; setc %1"
-                                 : "=r"(value), "=qm"(ok));
-            if (ok) return value;
-            __asm__ __volatile__("pause");
+static int rdrand_word(uint64_t *word) {
+    for (unsigned attempt = 0; attempt < 16; attempt++) {
+        unsigned char ok;
+        uint64_t value;
+        __asm__ volatile("rdrand %0" : "=r"(value), "=@ccc"(ok));
+        if (ok) {
+            *word = value;
+            return 0;
         }
+        __asm__ volatile("pause");
     }
-
-    // Software fallback using TSC + SplitMix64
-    random_add_entropy(rdtsc_fallback());
-    return splitmix64_next();
+    return -EIO;
 }
 
 uint64_t random_get_uint64(void) {
-    return random_word();
+    uint64_t value = 0;
+    if (rdrand_supported()) rdrand_word(&value);
+    return value;
 }
 
-void random_get_bytes(void *buffer, size_t num_bytes) {
-    if (!buffer && num_bytes != 0)
-        panic("RNG: null output buffer", NULL);
-
-    uint8_t *dst = (uint8_t *)buffer;
-    while (num_bytes != 0) {
-        uint64_t word = random_word();
-        size_t chunk = num_bytes < sizeof(word) ? num_bytes : sizeof(word);
-        memcpy(dst, &word, chunk);
-        dst += chunk;
-        num_bytes -= chunk;
+int random_get_bytes(void *buffer, size_t num_bytes) {
+    if (!num_bytes) return 0;
+    if (!buffer) return -EINVAL;
+    if (has_rdrand < 0) random_init();
+    if (virtio_rng_read(buffer, num_bytes) == 0) return 0;
+    uint8_t *dst = buffer;
+    size_t off = 0;
+    while (off < num_bytes) {
+        uint64_t word;
+        if (!has_rdrand || rdrand_word(&word) < 0) {
+            memset(buffer, 0, num_bytes);
+            return -EIO;
+        }
+        size_t chunk = num_bytes - off;
+        if (chunk > sizeof(word)) chunk = sizeof(word);
+        memcpy(dst + off, &word, chunk);
+        off += chunk;
     }
+    return 0;
 }

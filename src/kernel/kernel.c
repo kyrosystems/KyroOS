@@ -96,6 +96,8 @@ void kmain_x64(void) {
     devfs_init();
     vfs_mount(vfs_resolve_path(vfs_root, "/dev"), NULL, "devfs");
     ide_init();
+    if (kyrofs_restore_root()<0)
+        panic("KyroFS: installed root invalid or unavailable. Boot the live ISO for recovery.",NULL);
     syscall_init();
     syscall_audit_table(); // verify dispatch table covers the ABI registry
     // Initialize PCI and enumerate devices

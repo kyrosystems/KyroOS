@@ -1,20 +1,15 @@
 #ifndef RANDOM_H
 #define RANDOM_H
 
+#include <stddef.h>
 #include <stdint.h>
-#include <stddef.h> // For size_t
 
-// Initialize the CSPRNG. This should be called early in kernel init.
 void random_init(void);
 
-// Add entropy to the CSPRNG pool.
-void random_add_entropy(uint64_t entropy_value);
+// Return 0 only for a complete read. No timer or deterministic fallback.
+int random_get_bytes(void *buffer, size_t num_bytes);
 
-// Generate cryptographically secure random bytes.
-// Fills 'buffer' with 'num_bytes' random bytes.
-void random_get_bytes(void* buffer, size_t num_bytes);
-
-// Generate a random 64-bit unsigned integer.
+// For panic-screen decoration only. Never waits for a virtual device.
 uint64_t random_get_uint64(void);
 
-#endif // RANDOM_H
+#endif

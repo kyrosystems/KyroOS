@@ -40,6 +40,7 @@ K_OBJS = $(patsubst src/kernel/%.c, $(BUILD_DIR)/kernel/%.o, $(K_SRCS))
 QEMU_FLAGS = -machine accel=kvm:tcg -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
              -device e1000,netdev=net0 \
              -netdev user,id=net0,hostname=kyroos,dns=8.8.8.8 \
+             -device virtio-rng-pci,disable-modern=on,disable-legacy=off \
              -display sdl
 
 .PHONY: all clean run run-gpu run-cpu iso userspace modules
@@ -98,6 +99,8 @@ iso: userspace modules $(BUILD_DIR)/kernel/kyroos.elf
 
 $(BUILD_DIR)/kernel/kyroos.elf: $(K_BOOT_OBJS) $(K_OBJS)
 	@$(LD) -T linker.ld -o $@ $^ -m elf_x86_64
+
+$(BUILD_DIR)/kernel/kyrofs.o: src/kernel/kyrofs_root.inc
 
 $(BUILD_DIR)/kernel/%.o: src/kernel/%.c $(wildcard src/include/*.h)
 	@mkdir -p $(@D)

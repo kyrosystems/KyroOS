@@ -1,4 +1,5 @@
 #include "ide.h"
+#include "kyro_root.h"
 #include "deviceman.h"
 #include "pci.h"
 #include "log.h"
@@ -19,6 +20,7 @@ static uint32_t ide_write_sectors_mode(uint8_t drive, uint32_t lba, uint8_t num_
 static int ide_flush_cache(void);
 
 static uint64_t g_primary_disk_bytes = 0;
+static bool identified_capacity;
 
 uint64_t ide_get_primary_capacity(void) {
     return g_primary_disk_bytes ? g_primary_disk_bytes : (4096ULL * 1024ULL * 1024ULL);
@@ -384,6 +386,7 @@ static int ide_attach(device_t* dev) {
             if (g_primary_disk_bytes == 0 && s28 > 0) {
                 g_primary_disk_bytes = (uint64_t)s28 * 512ULL;
             }
+            identified_capacity = g_primary_disk_bytes != 0;
             if (g_primary_disk_bytes == 0) {
                 g_primary_disk_bytes = 4096ULL * 1024ULL * 1024ULL;
             }
@@ -425,6 +428,10 @@ static int ide_ioctl(vfs_node_t *node, int request, void* argp) {
     // The node->ptr could be used to store a drive ID if multiple IDE drives
     uint8_t drive = 0; 
 
+    if (request == KR_INSTALL_INFO) {
+        if (!identified_capacity || kyrofs_has_disk_root()) return -1;
+        request = IDE_IOCTL_GET_DISK_INFO;
+    }
     if (request == IDE_IOCTL_GET_DISK_INFO) {
         ide_disk_info_t *info = (ide_disk_info_t *)argp;
         info->total_sectors = g_primary_disk_bytes / 512;

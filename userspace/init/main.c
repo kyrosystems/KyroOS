@@ -1,30 +1,19 @@
 #include "kyroolib.h"
 #include "version.h"
 
-static void to_hex(const uint8_t *h, char *out) {
-    const char *hx = "0123456789abcdef";
-    for (int i = 0; i < 32; i++) {
-        out[i * 2]     = hx[h[i] >> 4];
-        out[i * 2 + 1] = hx[h[i] & 15];
-    }
-    out[64] = '\0';
-}
+#include <account.h>
+#include <monocypher/monocypher.h>
 
-static void hash_password(const char *salt_hex, const char *pw, char *out) {
-    uint8_t salt[8], hash[32];
-    for (int i = 0; i < 8; i++) {
-        salt[i] = (uint8_t)((salt_hex[i * 2] - '0' <= 9 ? salt_hex[i * 2] - '0'
-            : salt_hex[i * 2] - 'a' + 10) * 16
-            + (salt_hex[i * 2 + 1] - '0' <= 9 ? salt_hex[i * 2 + 1] - '0'
-            : salt_hex[i * 2 + 1] - 'a' + 10));
+static bool parse_id(const char *text, uint32_t *id) {
+    if (!*text) return false;
+    uint32_t value=0;
+    for (;*text;text++) {
+        unsigned digit=*text-'0';
+        if (digit>9 || value>(UINT32_MAX-digit)/10) return false;
+        value=value*10+digit;
     }
-    uint8_t data[128];
-    memcpy(data, salt, 8);
-    size_t pl = strlen(pw);
-    if (pl > sizeof(data) - 8) pl = sizeof(data) - 8;
-    memcpy(data + 8, pw, pl);
-    sha256(data, 8 + pl, hash);
-    to_hex(hash, out);
+    *id=value;
+    return true;
 }
 
 static void read_input(char *buf, int max, bool hide) {
@@ -103,7 +92,8 @@ int main(int argc, char *argv[]) {
     while (1) {
         char user[64];
         char pass[64];
-        char shadow_hash[128];
+        char shadow_hash[CREDENTIAL_MAX];
+        bool shadow_found=false;
         char user_shell[64] = "/bin/sh";
         char user_home[128] = "/";
         uint32_t login_uid = 0;
@@ -118,10 +108,10 @@ int main(int argc, char *argv[]) {
         // Lookup user in /etc/passwd
         int pfd = open("/etc/passwd", O_RDONLY);
         if (pfd >= 0) {
-            char pbuf[4096];
+            char pbuf[8192];
             int n = read(pfd, pbuf, sizeof(pbuf) - 1);
             close(pfd);
-            if (n > 0) {
+            if (n > 0 && pbuf[n-1]=='\n') {
                 pbuf[n] = '\0';
                 char *line = pbuf;
                 while (line && *line) {
@@ -139,9 +129,8 @@ int main(int argc, char *argv[]) {
                         }
                     }
                     if (count == 7 && strcmp(fields[0], user) == 0) {
-                        user_found = true;
-                        login_uid = (uint32_t)atoi(fields[2]);
-                        login_gid = (uint32_t)atoi(fields[3]);
+                        user_found = account_name_ok(user) && parse_id(fields[2],&login_uid) &&
+                                     parse_id(fields[3],&login_gid);
                         strncpy(user_home, fields[5], sizeof(user_home) - 1);
                         user_home[sizeof(user_home) - 1] = '\0';
                         if (fields[6][0]) {
@@ -158,10 +147,10 @@ int main(int argc, char *argv[]) {
         shadow_hash[0] = '\0';
         int sfd = open("/etc/shadow", O_RDONLY);
         if (sfd >= 0) {
-            char sbuf[4096];
+            char sbuf[8192];
             int n = read(sfd, sbuf, sizeof(sbuf) - 1);
             close(sfd);
-            if (n > 0) {
+            if (n > 0 && sbuf[n-1]=='\n') {
                 sbuf[n] = '\0';
                 char *line = sbuf;
                 while (line && *line) {
@@ -173,7 +162,10 @@ int main(int argc, char *argv[]) {
                         if (strcmp(line, user) == 0) {
                             char *f2 = strchr(f1 + 1, ':');
                             if (f2) *f2 = '\0';
-                            strncpy(shadow_hash, f1 + 1, sizeof(shadow_hash) - 1);
+                            if (strlen(f1+1)<sizeof shadow_hash) {
+                                strcpy(shadow_hash,f1+1);
+                                shadow_found=true;
+                            }
                             break;
                         }
                     }
@@ -182,48 +174,18 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        // If user not in /etc/passwd or fallback root
-        if (!user_found) {
-            if (strcmp(user, "root") == 0) {
-                user_found = true;
-                login_uid = 0;
-                login_gid = 0;
-            } else {
-                print("Password: ");
-                print_flush();
-                read_input(pass, sizeof(pass), true);
-                print("\033[1;31mLogin incorrect\033[0m\n\n");
-                print_flush();
-                sleep_ms(1000);
-                continue;
-            }
+        bool allowed=user_found && shadow_found;
+        if (!allowed || shadow_hash[0]) {
+            bool entered=account_read_secret("Password: ",pass);
+            allowed=allowed && entered && account_verify(user,shadow_hash,pass);
+            crypto_wipe(pass,sizeof pass);
         }
-
-        // Verify password if set
-        bool pass_required = false;
-        if (shadow_hash[0] && shadow_hash[0] != '*' && shadow_hash[0] != '!') {
-            pass_required = true;
-        }
-
-        if (pass_required) {
-            print("Password: ");
+        crypto_wipe(shadow_hash,sizeof shadow_hash);
+        if (!allowed) {
+            print("\033[1;31mLogin incorrect\033[0m\n\n");
             print_flush();
-            read_input(pass, sizeof(pass), true);
-
-            char *dollar = strchr(shadow_hash, '$');
-            if (dollar) {
-                *dollar = '\0';
-                const char *salt = shadow_hash;
-                const char *expected_hash = dollar + 1;
-                char computed_hash[65];
-                hash_password(salt, pass, computed_hash);
-                if (strcmp(computed_hash, expected_hash) != 0) {
-                    print("\033[1;31mLogin incorrect\033[0m\n\n");
-                    print_flush();
-                    sleep_ms(1000);
-                    continue;
-                }
-            }
+            sleep_ms(1000);
+            continue;
         }
 
         // Run the session in a child so init retains credentials for later logins

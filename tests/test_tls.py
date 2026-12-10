@@ -11,7 +11,35 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as work:
     tmp = Path(work)
-    (tmp/'kyroolib.h').write_text('#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <fcntl.h>\n')
+    (tmp/'kyroolib.h').write_text("""
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+static int rng_fd = -1;
+static int budget = -1;
+void set_entropy_budget(int bytes) { budget = bytes; }
+static int test_open(const char *path, int flags) {
+    int fd = open(path,flags);
+    if (!strcmp(path,"/dev/urandom")) rng_fd = fd;
+    return fd;
+}
+static ssize_t test_read(int fd, void *buf, size_t count) {
+    if (fd != rng_fd || budget < 0) return read(fd,buf,count);
+    if (!budget) return -1;
+    if (count > (size_t)budget) count = (size_t)budget;
+    ssize_t n = read(fd,buf,count);
+    if (n > 0) budget -= n;
+    return n;
+}
+static int test_close(int fd) {
+    if (fd == rng_fd) rng_fd = -1;
+    return close(fd);
+}
+#define open test_open
+#define read test_read
+#define close test_close
+""")
     subprocess.run(['cc','-shared','-fPIC','-O2','-Wall','-I',work,ROOT/'userspace/lib/libtls/tls13.c',
                     '-o',tmp/'client.so'],check=True)
     lib = ctypes.CDLL(str(tmp/'client.so'))
@@ -22,6 +50,23 @@ with tempfile.TemporaryDirectory() as work:
         func.argtypes=[ptr]
     for func in (lib.tls_send,lib.tls_recv):
         func.argtypes=[ptr,ptr,ctypes.c_size_t]
+    # Fail in the client random, private key or legacy session ID. Even a
+    # partially filled request must abort before a ClientHello reaches the peer.
+    for budget in (0, 7, 31, 32, 33, 63, 64, 95):
+        lib.set_entropy_budget(budget)
+        a,b = socket.socketpair()
+        with a,b:
+            b.shutdown(socket.SHUT_WR)
+            session = lib.tls_create_session(a.fileno(),b'localhost')
+            if budget < 64:
+                assert not session
+            else:
+                assert session and lib.tls_handshake(session) < 0
+                lib.tls_destroy_session(session)
+            a.shutdown(socket.SHUT_WR)
+            assert b.recv(1) == b'', 'entropy failure leaked ClientHello'
+    lib.set_entropy_budget(-1)
+    print('PASS no ClientHello after eight missing or partial entropy reads')
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-keyout',tmp/'key','-out',tmp/'cert',
                     '-noenc','-days','1','-subj','/CN=localhost'],check=True,stderr=subprocess.DEVNULL)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

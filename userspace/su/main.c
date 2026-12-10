@@ -53,13 +53,10 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (getuid() != 0) {
-        puts("Password: ");
-        // (In non-root mode, verify against /etc/shadow or proceed if empty)
+    if (geteuid()!=0 || setgid(target_gid)<0 || setuid(target_uid)<0) {
+        print("su: cannot change credentials, root required\n");
+        return 1;
     }
-
-    setgid(target_gid);
-    setuid(target_uid);
 
     char *sh_argv[] = {"/bin/sh", NULL};
     int pid = kyro_spawn("/bin/sh", sh_argv, NULL);

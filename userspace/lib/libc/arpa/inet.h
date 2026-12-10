@@ -1,0 +1,13 @@
+#ifndef KYRO_ARPA_INET_H
+#define KYRO_ARPA_INET_H
+#include <netinet/in.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int inet_pton(int family, const char *text, void *address);
+const char *inet_ntop(int family, const void *address, char *text, socklen_t capacity);
+#ifdef __cplusplus
+}
+#endif
+#endif

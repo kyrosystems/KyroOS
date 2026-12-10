@@ -25,10 +25,7 @@ void vfs_init() {
 // ---- POSIX-style permission checks (kernel/VFS level, not shell level) ----
 
 static uint16_t vfs_effective_mode(vfs_node_t *node) {
-    // Nodes created before permissions existed get defaults lazily.
-    if (node->mode == 0) {
-        node->mode = (node->flags & VFS_DIRECTORY) ? DEFAULT_DIR_MODE : DEFAULT_FILE_MODE;
-    }
+    // Mode 000 is a real denial, including after a cold boot.
     return node->mode & 0777;
 }
 
@@ -69,7 +66,7 @@ int vfs_check_access(vfs_node_t *node, int amode) {
 int vfs_check_parent_write(vfs_node_t *dir) {
     if (!dir) return -ENOENT;
     if (!(dir->flags & VFS_DIRECTORY)) return -ENOTDIR;
-    return vfs_check_access(dir, 2);
+    return vfs_check_access(dir, 3);
 }
 
 // Execute (X) check used by exec paths.
@@ -147,6 +144,7 @@ vfs_node_t *vfs_finddir(vfs_node_t *node, char *name) {
 vfs_node_t *vfs_resolve_path(vfs_node_t *root, const char *path) {
     if (!path || path[0] == '\0') return root;
     if (strcmp(path, "/") == 0) return vfs_root;
+    if (strlen(path)>=MAX_FILENAME_LEN) return NULL;
     char buf[256]; strncpy(buf, path, 255);
     buf[255] = '\0';
     vfs_node_t *current = (path[0] == '/') ? vfs_root : (root ? root : vfs_root);
@@ -155,6 +153,7 @@ vfs_node_t *vfs_resolve_path(vfs_node_t *root, const char *path) {
     while (token) {
         if (next) *next = '\0';
         if (*token != '\0') {
+            if (!(current->flags & VFS_DIRECTORY) || vfs_check_access(current,1)) return NULL;
             if (strcmp(token, ".") == 0) {
                 // stay at current node
             } else if (strcmp(token, "..") == 0) {

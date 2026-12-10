@@ -1,4 +1,5 @@
 #include "kyroolib.h"
+#include <account.h>
 
 int main(int argc, char *argv[]) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
@@ -13,6 +14,10 @@ int main(int argc, char *argv[]) {
     }
 
     const char *username = argv[1];
+    if (geteuid() || !account_name_ok(username)) {
+        print("useradd: root and a valid username are required\n");
+        return 1;
+    }
     uint32_t next_uid = 1000;
 
     int fd = open("/etc/passwd", O_RDONLY);
@@ -62,15 +67,16 @@ int main(int argc, char *argv[]) {
     char pentry[256];
     snprintf(pentry, sizeof(pentry), "%s:x:%u:%u:%s:/home/%s:/bin/sh\n",
              username, next_uid, next_uid, username, username);
-    write(pfd, pentry, strlen(pentry));
+    if (write(pfd,pentry,strlen(pentry))!=(int)strlen(pentry)) { close(pfd); return 1; }
     close(pfd);
 
     // Append to /etc/shadow
     int sfd = open("/etc/shadow", O_WRONLY | O_CREAT | O_APPEND);
-    if (sfd >= 0) {
+    if (sfd<0) return 1;
+    {
         char sentry[256];
         snprintf(sentry, sizeof(sentry), "%s:*:19000:0:99999:7:::\n", username);
-        write(sfd, sentry, strlen(sentry));
+        if (write(sfd,sentry,strlen(sentry))!=(int)strlen(sentry)) { close(sfd); return 1; }
         close(sfd);
     }
 

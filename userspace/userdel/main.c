@@ -52,6 +52,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    if (geteuid()) { print("userdel: root required\n"); return 1; }
     if (strcmp(argv[1], "root") == 0) {
         puts("userdel: cannot delete root user!\n");
         return 1;

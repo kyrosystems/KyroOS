@@ -1,4 +1,6 @@
 #include "kyroolib.h"
+#include <kyro_root.h>
+#include <account.h>
 #include "limine-bios-hdd.h"
 
 #define SECTOR_SIZE 512
@@ -6,7 +8,6 @@
 #define CLUSTER_SIZE (CLUSTER_SECTORS * SECTOR_SIZE) // 512 bytes (>= 65525 clusters -> valid FAT32)
 #define RESERVED_SECTORS 32
 
-#define IDE_IOCTL_GET_DISK_INFO 0x01
 typedef struct {
     uint64_t total_sectors;
     uint32_t bytes_per_sector;
@@ -261,6 +262,15 @@ static void make_short_name(const char *long_name, char *short_name) {
 }
 
 static bool failed;
+static kr_layout root_layout;
+
+static bool used_short_name(const fat_dir_t *dir, const char name[11]) {
+    for (int i=0;i<dir->entry_count;i++) {
+        const uint8_t *e = dir->data + 32*i;
+        if (e[11]!=0x0f && !memcmp(e,name,11)) return true;
+    }
+    return false;
+}
 
 static bool fat_space(uint32_t count) {
     uint32_t limit = 2 + (g_part2_lba - g_data_lba) / CLUSTER_SECTORS;
@@ -284,6 +294,15 @@ static int dir_ensure_slot(fat_dir_t *dir) {
 static void dir_add_entry(fat_dir_t *dir, const char *name, uint8_t attr, uint32_t cluster, uint32_t size) {
     char short_name[11];
     make_short_name(name, short_name);
+    for (unsigned suffix=1; used_short_name(dir,short_name); suffix++) {
+        // There are at most 512 entries per directory, including LFN slots.
+        if (suffix > 999) { failed=true; return; }
+        int j=8;
+        unsigned n=suffix;
+        do { short_name[--j]='0'+n%10; n/=10; } while (n);
+        short_name[--j]='~';
+        while (j>0 && short_name[j-1]==' ') short_name[--j]='_';
+    }
     uint8_t chk = calc_checksum(short_name);
 
     int name_len = strlen(name);
@@ -480,8 +499,17 @@ static int write_zero_blocks(int fd, uint32_t part2_lba, uint64_t start_block, u
 }
 
 static int format_kyrofs_partition(int fd, uint32_t part2_lba, uint32_t part2_sectors) {
-    uint64_t total_blocks = part2_sectors / (KYROFS_BLOCK_SIZE / SECTOR_SIZE);
-    if (total_blocks < 64) total_blocks = 64;
+    uint64_t total_blocks = root_layout.first_block;
+    if (total_blocks < 512 || total_blocks + 2ull*root_layout.bank_blocks > part2_sectors/8) return -1;
+    // Empty commit sectors prevent a previous installation from being replayed.
+    uint8_t empty[SECTOR_SIZE]={0};
+    for (unsigned i=0;i<2;i++)
+        write_exact_at(fd,(uint64_t)part2_lba*SECTOR_SIZE +
+                       (total_blocks+i*root_layout.bank_blocks)*KYROFS_BLOCK_SIZE,empty,sizeof empty);
+    kr_header initial={.magic=KR_MAGIC,.volume=root_layout.volume,.generation=1};
+    initial.header_crc=kr_crc(&initial,sizeof initial);
+    write_exact_at(fd,(uint64_t)part2_lba*SECTOR_SIZE+total_blocks*KYROFS_BLOCK_SIZE,&initial,sizeof initial);
+    if (failed) return -1;
 
     uint32_t max_groups = KYROFS_BLOCK_SIZE / (uint32_t)sizeof(kyrofs_group_desc_t);
     if (max_groups > 64) max_groups = 64;
@@ -505,7 +533,8 @@ static int format_kyrofs_partition(int fd, uint32_t part2_lba, uint32_t part2_se
     kyrofs_superblock_t sb;
     memset(&sb, 0, sizeof(sb));
     sb.magic = KYROFS_MAGIC;
-    sb.version = 2;
+    sb.version = 3;
+    memcpy(sb.reserved,&root_layout,sizeof root_layout);
     sb.block_size = KYROFS_BLOCK_SIZE;
     sb.total_blocks = total_blocks;
     sb.blocks_per_group = bpg;
@@ -529,10 +558,13 @@ static int format_kyrofs_partition(int fd, uint32_t part2_lba, uint32_t part2_se
     uint32_t per_inode_block = KYROFS_BLOCK_SIZE / sizeof(kyrofs_inode_t);
     uint64_t inode_table_blocks_per_group = (inodes_per_group + per_inode_block - 1) / per_inode_block;
 
-    uint64_t blocks_left = (total_blocks > cursor) ? (total_blocks - cursor) : 0;
+    // Divide the usable blocks evenly. Rounding the last group down to
+    // zero would otherwise place its metadata outside the formatted region.
+    uint64_t blocks_left = total_blocks - cursor;
+    if (blocks_left/group_count <= 2+inode_table_blocks_per_group ||
+        (blocks_left+group_count-1)/group_count > KYROFS_BLOCK_SIZE*8) { free(groups); return -1; }
     for (uint32_t g = 0; g < group_count; g++) {
-        uint64_t group_span = sb.blocks_per_group;
-        if (group_span > blocks_left) group_span = blocks_left;
+        uint64_t group_span = blocks_left / (group_count-g);
         groups[g].block_bitmap_block = cursor++;
         groups[g].inode_bitmap_block = cursor++;
         groups[g].inode_table_block = cursor;
@@ -685,14 +717,16 @@ static int copy_directory(const char *path, fat_dir_t *dir, const char *suffix) 
 }
 
 int main(int argc, char *argv[]) {
-    bool auto_yes = false;
+    bool auto_yes = false, test_accounts=false;
     const char *requested = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            print("Usage: installer [--device /dev/sda] [--yes]\n");
+            print("Usage: installer [--device /dev/sda] [--yes] [--test-accounts]\n");
             print("KyroOS System Installation Wizard for partitioning, KyroFS formatting, and Limine setup.\n");
             print_flush();
             return 0;
+        } else if (!strcmp(argv[i],"--test-accounts")) {
+            test_accounts=true;
         } else if (strcmp(argv[i], "--yes") == 0 || strcmp(argv[i], "-y") == 0) {
             auto_yes = true;
         } else if (!strcmp(argv[i],"--device") && i+1 < argc && !requested) {
@@ -704,6 +738,11 @@ int main(int argc, char *argv[]) {
     }
     if (geteuid()) { print("installer: root required\n"); return 1; }
 
+    if (access(KR_MARKER,F_OK)==0 || access("/boot/kernel.elf",R_OK) ||
+        access("/boot/limine/limine-bios.sys",R_OK)) {
+        print("installer: refusing to repartition from an installed system. Boot the live ISO.\n");
+        return 1;
+    }
     print("\033[2J\033[H");
     print("\033[1;36m============================================================\033[0m\n");
     print("\033[1;32m         KyroOS System Installation Wizard v3.1            \033[0m\n");
@@ -713,44 +752,29 @@ int main(int argc, char *argv[]) {
     print("the Limine multi-boot loader.\n\n");
     print_flush();
 
-    // Scan for available target drive
-    const char *candidate_drives[] = {"/dev/sda", "/dev/vda", "/dev/sdb", "/dev/hda", NULL};
-    const char *target_drive = NULL;
-    uint64_t target_sectors = 0;
-
-    for (int i = 0; candidate_drives[i]; i++) {
-        struct stat st;
-        if (requested && strcmp(requested,candidate_drives[i])) continue;
-        if (stat(candidate_drives[i], &st) == 0) {
-            if (target_drive) {
-                print("installer: multiple disks detected, specify --device /dev/NAME\n");
-                return 1;
-            }
-            target_drive = candidate_drives[i];
-            int probe_fd = open(target_drive, O_RDONLY);
-            if (probe_fd >= 0) {
-                inst_disk_info_t dinfo;
-                memset(&dinfo, 0, sizeof(dinfo));
-                if (ioctl(probe_fd, IDE_IOCTL_GET_DISK_INFO, &dinfo) == 0 && dinfo.total_sectors > 0) {
-                    target_sectors = dinfo.total_sectors;
-                }
-                close(probe_fd);
-            }
-            if (target_sectors == 0 && st.st_size > 0) {
-                target_sectors = st.st_size / SECTOR_SIZE;
-            }
-        }
-    }
-
-    if (!target_drive) {
-        print("\033[1;31mError: No valid block device detected in /dev!\033[0m\n");
-        print("Please check that your hard disk controller is attached.\n");
-        print_flush();
+    // Recovery currently resolves the second partition of the primary IDE disk.
+    const char *target_drive = "/dev/sda";
+    if (requested && strcmp(requested,target_drive)) {
+        print("installer: unsupported target, KyroFS recovery requires /dev/sda\n");
         return 1;
     }
+    if (!requested && (!access("/dev/vda",F_OK) || !access("/dev/sdb",F_OK) || !access("/dev/hda",F_OK))) {
+        print("installer: multiple disks detected, specify --device /dev/sda\n");
+        return 1;
+    }
+    inst_disk_info_t dinfo = {0};
+    int probe_fd = open(target_drive,O_RDONLY);
+    int status = probe_fd < 0 ? -1 : ioctl(probe_fd,KR_INSTALL_INFO,&dinfo);
+    if (probe_fd >= 0) close(probe_fd);
+    if (status || dinfo.bytes_per_sector != SECTOR_SIZE) {
+        print("installer: primary IDE disk unavailable, mounted or volatile\n");
+        return 1;
+    }
+    uint64_t target_sectors = dinfo.total_sectors;
 
-    if (target_sectors < 48*2048 || target_sectors > 0xffffffffULL) {
-        print("installer: unknown or unsupported size (48 MiB minimum, MBR maximum)\n");
+    // The primary IDE driver currently uses 28-bit LBA. Never wrap a write.
+    if (target_sectors < 48*2048 || target_sectors > 8ull*1024*1024*2) {
+        print("installer: unknown or unsupported size (48 MiB to 8 GiB)\n");
         return 1;
     }
     uint64_t size_mb = (target_sectors * SECTOR_SIZE) / (1024ULL * 1024ULL);
@@ -783,6 +807,17 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    char shadow[512], root_hash[CREDENTIAL_MAX]="", kyro_hash[CREDENTIAL_MAX]="";
+    if (!test_accounts) {
+        print("Set a password for root.\n");
+        if (!account_prompt_new(root_hash)) return 1;
+        print("Set a password for kyro (UID 1000).\n");
+        if (!account_prompt_new(kyro_hash)) return 1;
+    } else {
+        print("WARNING: passwordless accounts for disposable tests only.\n");
+    }
+    snprintf(shadow,sizeof shadow,"root:%s:19000:0:99999:7:::\nkyro:%s:19000:0:99999:7:::\n",
+             root_hash,kyro_hash);
     g_dfd = open(target_drive, O_RDWR);
     if (g_dfd < 0) {
         printf("\033[1;31mError: Cannot open %s for writing!\033[0m\n", target_drive);
@@ -803,6 +838,21 @@ int main(int argc, char *argv[]) {
     }
     g_part2_lba = g_part1_lba + g_part1_sectors;
     g_part2_sectors = total_sectors - g_part2_lba;
+    uint64_t volume=0;
+    int rng = open("/dev/urandom",O_RDONLY);
+    int got = rng<0 ? -1 : read(rng,&volume,sizeof volume);
+    if (rng>=0) close(rng);
+    if (got!=sizeof volume || !volume) {
+        print("installer: cannot generate a volume ID. Disk untouched.\n");
+        close(g_dfd);
+        return 1;
+    }
+    root_layout = kr_geometry(g_part2_sectors/8,volume);
+    if (root_layout.first_block<512 || root_layout.bank_blocks<2) {
+        print("installer: insufficient space for two root checkpoints. Disk untouched.\n");
+        close(g_dfd);
+        return 1;
+    }
 
     print("\n\033[1;34m[1/5]\033[0m Writing Master Boot Record (MBR) and Partition Table...\n");
     print_flush();
@@ -892,7 +942,7 @@ int main(int argc, char *argv[]) {
     print_flush();
 
     if (format_kyrofs_partition(g_dfd, g_part2_lba, g_part2_sectors) == 0 && !failed) {
-        print("\033[1;32m      KyroFS filesystem (KYROFS02) formatted successfully.\033[0m\n");
+        print("\033[1;32m      KyroFS filesystem (v3) formatted successfully.\033[0m\n");
     } else {
         goto install_failed;
     }
@@ -1035,6 +1085,8 @@ int main(int argc, char *argv[]) {
 
     conf_len = snprintf(limine_conf_buf, sizeof(limine_conf_buf),
         "timeout: 3\n\n/KyroOS Carbon\n    protocol: limine\n    path: boot():/boot/kernel.elf\n");
+    install_buffer_to_fat(&root_layout,sizeof root_layout,&g_dir_etc,"kyro-root");
+    if (add_module(KR_MARKER)) goto install_failed;
     int installed_count = copy_directory("/bin",&g_dir_bin,"");
     if (installed_count < 1 || copy_directory("/lib/modules",&g_dir_modules,".ko") < 0 ||
         copy_directory("/etc/kpm",&g_dir_kpm,".kpm") < 0 ||
@@ -1070,7 +1122,6 @@ int main(int argc, char *argv[]) {
     const char *passwd = "root:x:0:0:root:/root:/bin/sh\nkyro:x:1000:1000:Kyro User:/home/kyro:/bin/sh\n";
     install_buffer_to_fat(passwd, strlen(passwd), &g_dir_etc, "passwd");
 
-    const char *shadow = "root:*:19000:0:99999:7:::\nkyro:*:19000:0:99999:7:::\n";
     install_buffer_to_fat(shadow, strlen(shadow), &g_dir_etc, "shadow");
 
     const char *group = "root:x:0:\nusers:x:100:\nwheel:x:10:\nkyro:x:1000:\n";

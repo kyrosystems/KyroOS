@@ -6,7 +6,8 @@
 #include "log.h"
 #include "thread.h"
 #include "scheduler.h"
-#include "waitqueue.h"
+#include "random.h"
+#include "spinlock.h"
 
 #define DNS_PORT       53
 #define DNS_LOCAL_PORT 5300
@@ -21,12 +22,28 @@ typedef struct {
     uint16_t arcount;
 } __attribute__((packed)) dns_header_t;
 
-static uint32_t  dns_server_ip   = 0;
-static uint32_t  dns_result      = 0;
-static uint16_t  dns_txid        = 0xAB01;
-static uint16_t  dns_pending_id  = 0;
-static wait_queue_t dns_wq;
-static int       dns_got_reply   = 0;
+#define DNS_MAX_NAME 255
+#define DNS_MAX_MESSAGE 512 // Plain UDP query without EDNS.
+#define DNS_SLOTS 8
+
+typedef struct {
+    uint32_t server, local, result;
+    uint16_t id;
+    size_t name_len;
+    uint8_t name[DNS_MAX_NAME];
+} dns_query_t;
+
+static uint32_t dns_server_ip;
+static dns_query_t pending[DNS_SLOTS];
+static spinlock_t dns_lock;
+
+static uint8_t dns_lower(uint8_t c) {
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static uint16_t dns_u16(const uint8_t *p) {
+    return (uint16_t)p[0] << 8 | p[1];
+}
 
 static int dns_encode_name(const char *hostname, uint8_t *out, size_t out_cap, size_t *out_len) {
     size_t pos = 0;
@@ -38,7 +55,7 @@ static int dns_encode_name(const char *hostname, uint8_t *out, size_t out_cap, s
         if (label_len == 0 || label_len > 63) return -1;
         if (pos + 1 + label_len + 1 > out_cap) return -1;
         out[pos++] = (uint8_t)label_len;
-        for (size_t i = 0; i < label_len; i++) out[pos++] = (uint8_t)p[i];
+        for (size_t i = 0; i < label_len; i++) out[pos++] = dns_lower((uint8_t)p[i]);
         p = dot;
         if (*p == '.') p++;
     }
@@ -48,78 +65,140 @@ static int dns_encode_name(const char *hostname, uint8_t *out, size_t out_cap, s
     return 0;
 }
 
-static void dns_reply_handler(net_dev_t *dev, const ipv4_header_t *ip_hdr,
-                               udp_header_t *udp_hdr,
-                               const uint8_t *data, size_t len) {
-    (void)dev; (void)ip_hdr; (void)udp_hdr;
-    if (!data || len < sizeof(dns_header_t)) return;
-
-    dns_header_t *hdr = (dns_header_t *)data;
-    if (__builtin_bswap16(hdr->id) != dns_pending_id) return;
-    if (__builtin_bswap16(hdr->ancount) == 0) return;
-
-    /* Skip question section */
-    const uint8_t *ptr = data + sizeof(dns_header_t);
-    const uint8_t *end = data + len;
-
-    /* Skip QNAME */
-    while (ptr < end && *ptr != 0) {
-        if ((*ptr & 0xC0) == 0xC0) {
-            if (ptr + 2 > end) return;
-            ptr += 2;
-            goto qname_done;
+// Expand a wire name to lower-case label bytes, not a dot-joined string.
+// Compression targets must precede the previous target. This bounds cycles
+// even when a pointer follows several literal labels.
+static int dns_name(const uint8_t *msg, size_t len, size_t *cursor, uint8_t *out) {
+    size_t pos = *cursor, limit = pos, written = 0;
+    unsigned jumps = 0;
+    while (pos < len) {
+        uint8_t n = msg[pos++];
+        if ((n & 0xc0) == 0xc0) {
+            if (pos == len || ++jumps > 32) return 0;
+            size_t target = ((size_t)(n & 63) << 8) | msg[pos++];
+            if (target < sizeof(dns_header_t) || target >= limit) return 0;
+            if (jumps == 1) *cursor = pos;
+            pos = limit = target;
+            continue;
         }
-        uint8_t l = *ptr;
-        if ((size_t)(end - ptr) < (size_t)l + 1) return;
-        ptr += l + 1;
+        if (n > 63 || n > len-pos || written + 1 + n > DNS_MAX_NAME) return 0;
+        out[written++] = n;
+        if (!n) {
+            if (!jumps) *cursor = pos;
+            return (int)written;
+        }
+        for (unsigned i = 0; i < n; i++) out[written++] = dns_lower(msg[pos++]);
     }
-    if (ptr >= end) return;
-    ptr++; /* root label */
-qname_done:
-    if ((size_t)(end - ptr) < 4) return;
-    ptr += 4; /* QTYPE + QCLASS */
+    return 0;
+}
 
-    /* Parse answer RRs */
-    uint16_t ancount = __builtin_bswap16(hdr->ancount);
-    for (uint16_t i = 0; i < ancount && ptr < end; i++) {
-        /* Skip NAME (possibly compressed pointer) */
-        while (ptr < end && *ptr != 0) {
-            if ((*ptr & 0xC0) == 0xC0) {
-                if (ptr + 2 > end) return;
-                ptr += 2;
-                goto rr_name_done;
+// Only an IN A record owned by the question or an explicitly linked CNAME
+// may satisfy a request. Never promote glue from the additional section.
+static uint32_t dns_answer(const dns_query_t *q, const uint8_t *msg, size_t len) {
+    if (len < sizeof(dns_header_t) || len > DNS_MAX_MESSAGE) return 0;
+    uint16_t flags = dns_u16(msg+2);
+    // QR=1, standard query, no truncation, reserved Z bit clear, NOERROR.
+    if ((flags & 0xfa4f) != 0x8000 || dns_u16(msg+4) != 1) return 0;
+    unsigned answers = dns_u16(msg+6);
+    unsigned records = answers + dns_u16(msg+8) + dns_u16(msg+10);
+    if (!answers || records > len/11) return 0;
+    size_t pos = sizeof(dns_header_t);
+    uint8_t expected[DNS_MAX_NAME], name[DNS_MAX_NAME];
+    size_t wanted = dns_name(msg,len,&pos,expected);
+    if (!wanted || wanted != q->name_len || memcmp(expected,q->name,wanted) ||
+        len-pos < 4 || dns_u16(msg+pos) != 1 || dns_u16(msg+pos+2) != 1) return 0;
+    pos += 4;
+
+    struct { uint16_t owner, type, data; } rr[DNS_MAX_MESSAGE/11];
+    for (unsigned i = 0; i < records; i++) {
+        unsigned owner = pos;
+        if (!dns_name(msg,len,&pos,name) || len-pos < 10) return 0;
+        uint16_t type = dns_u16(msg+pos), cls = dns_u16(msg+pos+2);
+        unsigned size = dns_u16(msg+pos+8);
+        pos += 10;
+        if (size > len-pos) return 0;
+        if (i < answers) {
+            if (cls != 1 || (type == 1 && size != 4)) return 0;
+            if (type == 5) {
+                size_t target = pos;
+                if (!dns_name(msg,len,&target,name) || target != pos+size) return 0;
             }
-            uint8_t l = *ptr;
-            if ((size_t)(end - ptr) < (size_t)l + 1) return;
-            ptr += l + 1;
+            rr[i].owner = owner;
+            rr[i].type = type;
+            rr[i].data = pos;
         }
-        if (ptr >= end) return;
-        ptr++; /* root label */
-rr_name_done:
-        if ((size_t)(end - ptr) < 10) break;
-        uint16_t rtype = (uint16_t)(((uint16_t)ptr[0] << 8) | ptr[1]);
-        ptr += 8; /* type(2) + class(2) + TTL(4) */
-        uint16_t rdlen = (uint16_t)(((uint16_t)ptr[0] << 8) | ptr[1]);
-        ptr += 2;
-
-        if ((size_t)(end - ptr) < rdlen) break;
-
-        if (rtype == 1 && rdlen == 4) { /* A record */
-            uint32_t ip;
-            memcpy(&ip, ptr, 4);
-            dns_result    = __builtin_bswap32(ip);
-            dns_got_reply = 1;
-            waitqueue_wakeup_all(&dns_wq);
-            return;
-        }
-        ptr += rdlen;
+        pos += size;
     }
+    if (pos != len) return 0;
+
+    // Answers need not arrive in dependency order. A chain cannot legitimately
+    // use more aliases than there are answer records.
+    for (unsigned hop = 0; hop < answers && hop < 16; hop++) {
+        size_t alias = 0, address = 0;
+        for (unsigned i = 0; i < answers; i++) {
+            size_t owner = rr[i].owner;
+            if ((size_t)dns_name(msg,len,&owner,name) != wanted ||
+                memcmp(name,expected,wanted)) continue;
+            if (rr[i].type == 5) {
+                if (alias) return 0;
+                alias = rr[i].data;
+            } else if (rr[i].type == 1 && !address) address = rr[i].data;
+        }
+        if (address) {
+            if (alias) return 0;
+            return (uint32_t)dns_u16(msg+address) << 16 | dns_u16(msg+address+2);
+        }
+        if (!alias || !(wanted = dns_name(msg,len,&alias,expected))) return 0;
+    }
+    return 0;
+}
+
+static void dns_reply_handler(net_dev_t *dev, const ipv4_header_t *ip,
+                              udp_header_t *udp, const uint8_t *data, size_t len) {
+    (void)dev;
+    if (!data || !ip || !udp || len < sizeof(dns_header_t) || len > DNS_MAX_MESSAGE ||
+        __builtin_bswap16(udp->src_port) != DNS_PORT ||
+        __builtin_bswap16(udp->dest_port) != DNS_LOCAL_PORT ||
+        __builtin_bswap16(udp->length) != sizeof(*udp)+len) return;
+    uint64_t irq = spinlock_acquire_irqsave(&dns_lock);
+    for (unsigned i = 0; i < DNS_SLOTS; i++) {
+        dns_query_t *q = &pending[i];
+        if (!q->server || q->server != __builtin_bswap32(ip->src_ip) ||
+            q->local != __builtin_bswap32(ip->dest_ip) || q->id != dns_u16(data) ||
+            q->result) continue;
+        uint32_t ip4 = dns_answer(q,data,len);
+        if (ip4) __atomic_store_n(&q->result,ip4,__ATOMIC_RELEASE);
+        break;
+    }
+    spinlock_release_irqrestore(&dns_lock,irq);
+}
+
+static dns_query_t *start_query(uint32_t server, uint16_t id, const uint8_t *name, size_t size) {
+    uint64_t irq = spinlock_acquire_irqsave(&dns_lock);
+    dns_query_t *q = NULL;
+    for (unsigned i = 0; i < DNS_SLOTS; i++) {
+        if (pending[i].server == server && pending[i].id == id) { q = NULL; break; }
+        if (!pending[i].server) q = &pending[i];
+    }
+    if (q) {
+        q->server = server;
+        q->local = (server >> 24) == 127 ? 0x7f000001 : ip_get_local_ip();
+        q->id = id;
+        q->result = 0;
+        q->name_len = size;
+        memcpy(q->name,name,size);
+    }
+    spinlock_release_irqrestore(&dns_lock,irq);
+    return q;
 }
 
 void dns_init(uint32_t nameserver_ip) {
+    static int registered;
     dns_server_ip = nameserver_ip;
-    waitqueue_init(&dns_wq);
-    udp_register_handler(DNS_LOCAL_PORT, dns_reply_handler);
+    if (!registered) {
+        udp_register_handler(DNS_LOCAL_PORT, dns_reply_handler);
+        registered = 1;
+    }
     klog(LOG_INFO, "DNS: Initialized.");
 }
 
@@ -149,39 +228,46 @@ uint32_t dns_resolve(const char *hostname) {
         uint8_t  buf[512];
         memset(buf, 0, sizeof(buf));
 
-        dns_pending_id = dns_txid++;
-        dns_got_reply  = 0;
-        dns_result     = 0;
+        uint16_t id;
+        if (random_get_bytes(&id,sizeof(id))) {
+            klog(LOG_WARN, "DNS: no secure transaction ID");
+            return 0;
+        }
 
         dns_header_t *hdr = (dns_header_t *)buf;
-        hdr->id      = __builtin_bswap16(dns_pending_id);
+        hdr->id      = __builtin_bswap16(id);
         hdr->flags   = __builtin_bswap16(0x0100); /* RD=1 */
         hdr->qdcount = __builtin_bswap16(1);
 
         size_t   name_len = 0;
         uint8_t *qptr     = buf + sizeof(dns_header_t);
-        if (dns_encode_name(hostname, qptr, sizeof(buf) - sizeof(dns_header_t) - 4, &name_len) != 0) {
+        if (dns_encode_name(hostname, qptr, DNS_MAX_NAME, &name_len) != 0) {
             klog(LOG_WARN, "DNS: Hostname too long or invalid: %s", hostname);
             return 0;
         }
+        dns_query_t *q = start_query(current_server,id,qptr,name_len);
+        if (!q) continue;
         qptr += name_len;
-
-        *(uint16_t *)qptr = __builtin_bswap16(1); qptr += 2; /* QTYPE A */
-        *(uint16_t *)qptr = __builtin_bswap16(1); qptr += 2; /* QCLASS IN */
+        *qptr++ = 0; *qptr++ = 1; // QTYPE A
+        *qptr++ = 0; *qptr++ = 1; // QCLASS IN
 
         size_t total = (size_t)(qptr - buf);
         udp_send_packet(current_server, DNS_LOCAL_PORT, DNS_PORT, buf, total);
 
         /* Wait for reply with a deadline */
         uint64_t deadline_ticks = timer_get_ticks() + (DNS_TIMEOUT / 20000);
-        while (!dns_got_reply) {
+        while (!__atomic_load_n(&q->result,__ATOMIC_ACQUIRE)) {
             if (timer_get_ticks() >= deadline_ticks) break;
             extern void net_poll(void);
             net_poll();
             schedule();
         }
 
-        if (dns_got_reply) {
+        uint64_t irq = spinlock_acquire_irqsave(&dns_lock);
+        uint32_t dns_result = q->result;
+        q->server = 0; // Late or duplicate replies are no longer eligible.
+        spinlock_release_irqrestore(&dns_lock,irq);
+        if (dns_result) {
             klog(LOG_INFO, "DNS: Resolved %s -> %d.%d.%d.%d via server %d.%d.%d.%d", hostname,
                  (dns_result >> 24) & 0xFF, (dns_result >> 16) & 0xFF,
                  (dns_result >>  8) & 0xFF,  dns_result        & 0xFF,

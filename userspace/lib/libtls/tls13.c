@@ -678,7 +678,9 @@ static int fill_random(uint8_t *buf, size_t len) {
         off += (size_t)n;
     }
     close(fd);
-    return off == len ? 0 : -1;
+    if (off == len) return 0;
+    wipe(buf,len);
+    return -1;
 }
 
 static int sock_read_exact(int fd, uint8_t *buf, size_t len) {

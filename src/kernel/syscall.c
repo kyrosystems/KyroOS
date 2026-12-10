@@ -71,7 +71,7 @@ static void sys_write(struct registers *regs) {
           t->fd_table[fd].data.file.node->length; // For append, write at end
     }
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_write: Writing to file FD %d, offset %llu, size %u", fd, current_offset, size);
-    regs->rax = vfs_write(t->fd_table[fd].data.file.node, current_offset, size,
+    regs->rax = (int32_t)vfs_write(t->fd_table[fd].data.file.node, current_offset, size,
                           (uint8_t *)buffer);
     if ((int64_t)regs->rax >= 0) {
       FD_OFFSET(t->fd_table[fd]) =
@@ -244,6 +244,10 @@ static void sys_open(struct registers *regs) {
     int ac = vfs_check_access(node, amode);
     if (ac != 0) { regs->rax = (uint64_t)ac; return; }
   }
+  if ((flags & O_TRUNC) && (node->flags & VFS_FILE)) {
+    int trunc_rc=kyrofs_truncate(node,0);
+    if (trunc_rc && trunc_rc!=-EOPNOTSUPP) { regs->rax=trunc_rc; return; }
+  }
   if (node->open) {
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_open: Calling node->open for '%s' with flags %x", path, flags);
     node->open(node, flags);
@@ -307,7 +311,8 @@ static void sys_read(struct registers *regs) {
     if (!(t->fd_table[fd].data.file.flags & O_RDONLY)) { regs->rax = -EBADF; return; }
     if (t->fd_table[fd].data.file.node->flags & VFS_DIRECTORY) { regs->rax = -EISDIR; return; }
     klog(LOG_DEBUG, "SYSCALL_DEBUG: sys_read: Reading from file FD %d, offset %llu, size %u", fd, FD_OFFSET(t->fd_table[fd]), size);
-    regs->rax =
+    // VFS callbacks encode -errno in uint32_t. Widen it as a signed result.
+    regs->rax = (int32_t)
         vfs_read(t->fd_table[fd].data.file.node,
                  FD_OFFSET(t->fd_table[fd]), size, (uint8_t *)buf);
     if ((int64_t)regs->rax >= 0) {
@@ -557,6 +562,11 @@ static void sys_socket(struct registers *regs) {
   int domain = (int)regs->rdi;
   int type = (int)regs->rsi;
   int protocol = (int)regs->rdx;
+  if (domain != AF_INET && domain != AF_INET6) { regs->rax = -EAFNOSUPPORT; return; }
+  if (domain == AF_INET6 && (type != SOCK_DGRAM || (protocol && protocol != IPPROTO_UDP))) {
+    regs->rax = -EOPNOTSUPP;
+    return;
+  }
 
   thread_t *t = get_current_thread();
   if (!t) {
@@ -579,6 +589,54 @@ static void sys_socket(struct registers *regs) {
   regs->rax = (uint64_t)-EMFILE; // No free descriptors
 }
 
+// The local IPv6 transport has two endpoint identities, :: and ::1. Reject
+// other addresses before narrowing them to the kernel's local endpoint key.
+static int socket_address_in(socket_t *s, const void *user, size_t size,
+                             bool binding, sockaddr_in_t *addr) {
+  if (s->domain == AF_INET) {
+    if (size < sizeof(*addr)) return -EINVAL;
+    if (copy_from_user(addr,user,sizeof(*addr))) return -EFAULT;
+    return addr->sin_family == AF_INET ? 0 : -EAFNOSUPPORT;
+  }
+  sockaddr_in6_t in;
+  if (size < sizeof(in)) return -EINVAL;
+  if (copy_from_user(&in,user,sizeof(in))) return -EFAULT;
+  if (in.sin6_family != AF_INET6) return -EAFNOSUPPORT;
+  static const uint8_t zero[15] = {0};
+  uint8_t last = in.sin6_addr.s6_addr[15];
+  if (in.sin6_scope_id || memcmp(in.sin6_addr.s6_addr,zero,sizeof(zero)) ||
+      (last != 1 && !(binding && last == 0)))
+    return binding ? -EADDRNOTAVAIL : -ENETUNREACH;
+  if (!binding && !in.sin6_port) return -EINVAL;
+  *addr = (sockaddr_in_t){.sin_family=AF_INET6,.sin_port=in.sin6_port,.sin_addr=last};
+  return 0;
+}
+
+static int socket_address_capacity(socket_t *s, void *user, socklen_t *len,
+                                   socklen_t *cap) {
+  if (!user || !len || copy_from_user(cap,len,sizeof(*cap)) ||
+      validate_user_write(len,sizeof(*len))) return -EFAULT;
+  size_t need = s->domain == AF_INET6 ? sizeof(sockaddr_in6_t) : sizeof(sockaddr_in_t);
+  if (*cap > need) *cap = need;
+  return validate_user_write(user,*cap) ? -EFAULT : 0;
+}
+
+static int socket_address_out(const sockaddr_in_t *addr, void *user,
+                              socklen_t *len, socklen_t cap) {
+  socklen_t size = sizeof(*addr);
+  const void *value = addr;
+  sockaddr_in6_t out = {0};
+  if (addr->sin_family == AF_INET6) {
+    out.sin6_family = AF_INET6;
+    out.sin6_port = addr->sin_port;
+    out.sin6_addr.s6_addr[15] = addr->sin_addr;
+    size = sizeof(out);
+    value = &out;
+  }
+  if (copy_to_user(user,value,cap < size ? cap : size)) return -EFAULT;
+  return copy_to_user(len,&size,sizeof(size));
+}
+
 static void sys_connect(struct registers *regs) {
   int fd = (int)regs->rdi;
   sockaddr_in_t *addr = (sockaddr_in_t *)regs->rsi;
@@ -591,13 +649,9 @@ static void sys_connect(struct registers *regs) {
   }
 
   sockaddr_in_t kaddr;
-  if (copy_from_user(&kaddr, addr, sizeof(kaddr)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-  }
-
   socket_t *sock = t->fd_table[fd].data.sock;
-  regs->rax = sock_connect(sock, &kaddr);
+  int rc = socket_address_in(sock,addr,regs->rdx,false,&kaddr);
+  regs->rax = rc ? rc : sock_connect(sock, &kaddr);
 }
 
 static void sys_bind(struct registers *regs) {
@@ -612,13 +666,9 @@ static void sys_bind(struct registers *regs) {
   }
 
   sockaddr_in_t kaddr;
-  if (copy_from_user(&kaddr, addr, sizeof(kaddr)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-  }
-
   socket_t *sock = t->fd_table[fd].data.sock;
-  regs->rax = sock_bind(sock, &kaddr);
+  int rc = socket_address_in(sock,addr,regs->rdx,true,&kaddr);
+  regs->rax = rc ? rc : sock_bind(sock, &kaddr);
 }
 
 static void sys_listen(struct registers *regs) {
@@ -1162,15 +1212,12 @@ static void sys_sendto(struct registers *regs) {
   int rc = fd_get_socket(t, fd, &sock);
   if (rc != 0) { regs->rax = (uint64_t)rc; return; }
   if (validate_user_pointer(buf, len) != 0) { regs->rax = -EFAULT; return; }
+  sockaddr_in_t peer;
   if (addr) {
-    if (addrlen < sizeof(sockaddr_in_t) ||
-        validate_user_pointer(addr, sizeof(sockaddr_in_t)) != 0) {
-      regs->rax = -EFAULT;
-      return;
-    }
-    if (addr->sin_family != AF_INET) { regs->rax = -EAFNOSUPPORT; return; }
+    rc = socket_address_in(sock,addr,addrlen,false,&peer);
+    if (rc) { regs->rax = rc; return; }
   }
-  regs->rax = (uint64_t)sock_sendto(sock, buf, len, flags, addr);
+  regs->rax = sock_sendto(sock,buf,len,flags,addr ? &peer : NULL);
 }
 
 static void sys_recvfrom(struct registers *regs) {
@@ -1186,15 +1233,18 @@ static void sys_recvfrom(struct registers *regs) {
   int rc = fd_get_socket(t, fd, &sock);
   if (rc != 0) { regs->rax = (uint64_t)rc; return; }
   if (validate_user_write(buf, len) != 0) { regs->rax = -EFAULT; return; }
-  if (addr && validate_user_write(addr, sizeof(sockaddr_in_t)) != 0) {
-    regs->rax = -EFAULT;
+  socklen_t cap = 0;
+  if (addr && (rc = socket_address_capacity(sock,addr,addrlen,&cap))) {
+    regs->rax = rc;
     return;
   }
-  if (addrlen && validate_user_write(addrlen, sizeof(socklen_t)) != 0) {
-    regs->rax = -EFAULT;
+  sockaddr_in_t peer = {0};
+  int bytes = sock_recvfrom(sock,buf,len,flags,addr ? &peer : NULL,NULL);
+  if (bytes >= 0 && addr && (rc = socket_address_out(&peer,addr,addrlen,cap))) {
+    regs->rax = rc;
     return;
   }
-  regs->rax = (uint64_t)sock_recvfrom(sock, buf, len, flags, addr, addrlen);
+  regs->rax = bytes;
 }
 
 static void sys_setsockopt(struct registers *regs) {
@@ -1275,8 +1325,7 @@ static void sys_chmod(struct registers *regs) {
   if (!node) { regs->rax = -ENOENT; return; }
   thread_t *t = get_current_thread();
   if (t->euid != 0 && t->euid != node->uid) { regs->rax = -EPERM; return; }
-  node->mode = mode;
-  regs->rax = 0;
+  regs->rax = kyrofs_setattr(node,node->uid,node->gid,mode);
 }
 
 static void sys_fchmod(struct registers *regs) {
@@ -1290,8 +1339,7 @@ static void sys_fchmod(struct registers *regs) {
   vfs_node_t *node = t->fd_table[fd].data.file.node;
   if (!node) { regs->rax = -EBADF; return; }
   if (t->euid != 0 && t->euid != node->uid) { regs->rax = -EPERM; return; }
-  node->mode = mode;
-  regs->rax = 0;
+  regs->rax = kyrofs_setattr(node,node->uid,node->gid,mode);
 }
 
 static void sys_chown(struct registers *regs) {
@@ -1305,9 +1353,7 @@ static void sys_chown(struct registers *regs) {
   if (t->euid != 0) { regs->rax = -EPERM; return; } // no setuid binaries yet
   vfs_node_t *node = resolve_for_thread(path);
   if (!node) { regs->rax = -ENOENT; return; }
-  node->uid = uid;
-  node->gid = gid;
-  regs->rax = 0;
+  regs->rax = kyrofs_setattr(node,uid,gid,node->mode);
 }
 
 static void sys_fchown(struct registers *regs) {
@@ -1322,9 +1368,7 @@ static void sys_fchown(struct registers *regs) {
   }
   vfs_node_t *node = t->fd_table[fd].data.file.node;
   if (!node) { regs->rax = -EBADF; return; }
-  node->uid = uid;
-  node->gid = gid;
-  regs->rax = 0;
+  regs->rax = kyrofs_setattr(node,uid,gid,node->mode);
 }
 
 static void sys_setuid(struct registers *regs) {
@@ -1565,9 +1609,7 @@ static void fill_stat_from_node(vfs_node_t *node, struct stat *st) {
   st->st_ino = node->inode;
   st->st_uid = node->uid;
   st->st_gid = node->gid;
-  uint32_t mode = (node->mode ? node->mode
-                   : ((node->flags & VFS_DIRECTORY) ? DEFAULT_DIR_MODE
-                                                    : DEFAULT_FILE_MODE));
+  uint32_t mode=node->mode;
   if (node->flags & VFS_DIRECTORY) mode |= S_IFDIR;
   else mode |= S_IFREG;
   st->st_mode = mode;
@@ -1742,12 +1784,9 @@ static void sys_getsockname(struct registers *regs) {
   socket_t *sock;
   int rc = fd_get_socket(t, fd, &sock);
   if (rc != 0) { regs->rax = (uint64_t)rc; return; }
-  if (validate_user_write(addr, sizeof(sockaddr_in_t)) != 0 ||
-      (addrlen && validate_user_write(addrlen, sizeof(socklen_t)) != 0)) {
-    regs->rax = -EFAULT;
-    return;
-  }
-  regs->rax = (uint64_t)sock_getsockname(sock, addr, addrlen);
+  socklen_t cap;
+  rc = socket_address_capacity(sock,addr,addrlen,&cap);
+  regs->rax = rc ? rc : socket_address_out(&sock->local_addr,addr,addrlen,cap);
 }
 
 static void sys_fork(struct registers *regs) {
@@ -2365,7 +2404,12 @@ static void sys_socket_query(struct registers *r) {
       tv = (struct timeval){ms / 1000, (ms % 1000) * 1000};
       value = &tv; size = sizeof(tv);
     } else { r->rax = -ENOPROTOOPT; return; }
-  } else if (s->state != SOCK_STATE_CONNECTED) { r->rax = -ENOTCONN; return; }
+  } else {
+    if (s->state != SOCK_STATE_CONNECTED) { r->rax = -ENOTCONN; return; }
+    int rc = socket_address_capacity(s,dst,lenp,&cap);
+    r->rax = rc ? rc : socket_address_out(&s->remote_addr,dst,lenp,cap);
+    return;
+  }
   if (copy_from_user(&cap, lenp, sizeof(cap)) || validate_user_write(lenp, sizeof(cap))) {
     r->rax = -EFAULT; return;
   }

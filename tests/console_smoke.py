@@ -9,6 +9,8 @@ import tempfile
 import json
 import re
 import shutil
+import struct
+import zlib
 import socket
 import subprocess
 import time
@@ -21,6 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--qemu', default=shutil.which('qemu-system-x86_64') or r'C:\Program Files\qemu\qemu-system-x86_64.exe')
     ap.add_argument('--iso', type=Path)
+    ap.add_argument('--no-rng',action='store_true',help='Test clean rejection without entropy')
     ap.add_argument('--gpu',action='store_true',help='Require hardware Vulkan and completed guest GPU frames')
     ap.add_argument('--kvm',action='store_true',help='Use KVM instead of TCG')
     ap.add_argument('--vga', default='std')
@@ -30,12 +33,17 @@ def main():
     ap.add_argument('--uefi-code', type=Path)
     ap.add_argument('--uefi-vars', type=Path)
     ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
+    ap.add_argument('--persistence',action='store_true',help='Check multiple cold boots and a torn KyroFS checkpoint')
     ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
     ap.add_argument('--bench',action='store_true',help='Only run the 24-frame gears benchmark')
     ap.add_argument('--long',action='store_true',help='Benchmark 240 frames')
     ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
     ap.add_argument('--ports',action='store_true',help='Compile, install and run C, C++, Rust and assembly examples')
     args = ap.parse_args()
+    if args.no_rng and (args.persistence or args.installer or args.network or args.stable or args.bench or args.ports):
+        ap.error('--no-rng must run alone')
+    if args.persistence:
+        args.installer=True
     if args.long:
         args.bench = True
     ports = {'c':'C','cpp':'CPP','rs':'RUST','asm':'ASM'}
@@ -63,14 +71,46 @@ def main():
             with disk.open('rb') as f:
                 mbr = f.read(512)
                 assert mbr[510:] == b'\x55\xaa' and mbr[466] == 0x83, 'Invalid partition table'
-            run(args, disk, 'cold')
+            if args.persistence:
+                run(args, disk, 'seed')
+                run(args, disk, 'verify')
+                corrupt_latest(disk, mbr)
+                run(args, disk, 'recover')
+            else:
+                run(args, disk, 'cold')
     else:
         run(args)
+
+
+def corrupt_latest(disk, mbr):
+    # Only called with the disposable image created inside TemporaryDirectory.
+    start, sectors = struct.unpack_from('<II',mbr,462+8)
+    blocks = sectors//8
+    bank = min(blocks*3//8, 16384)
+    offsets = [start*512+(blocks-2*bank+i*bank)*4096 for i in range(2)]
+    with disk.open('r+b') as f:
+        generations = []
+        for offset in offsets:
+            f.seek(offset)
+            header = bytearray(f.read(512))
+            gen, length, checksum, hdr_crc = struct.unpack_from('<QIII',header,16)
+            header[32:36] = bytes(4)
+            assert zlib.crc32(header)==hdr_crc and 0<length<bank*4096
+            assert zlib.crc32(f.read(length))==checksum
+            generations.append(gen)
+        assert abs(generations[1]-generations[0])==1
+        pos=offsets[generations.index(max(generations))]+512
+        f.seek(pos)
+        value=f.read(1)[0]
+        f.seek(pos)
+        f.write(bytes([value^1]))
 
 
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.no_rng:
+        out = out / 'no-rng'
     if args.gpu:
         out = out / 'gpu'
     if args.kvm:
@@ -91,10 +131,14 @@ def run(args, disk=None, phase='live'):
            '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-no-shutdown',
            '-qmp', f'tcp:127.0.0.1:{port},server=on,wait=off',
            '-device', 'e1000,netdev=n0', '-netdev', 'user,id=n0']
+    if not args.no_rng:
+        cmd += ['-device','virtio-rng-pci,disable-modern=on,disable-legacy=off']
     if args.kvm:
-        cmd += ['-accel', 'kvm', '-cpu', 'host']
+        cmd += ['-accel', 'kvm', '-cpu', 'host,-rdrand,-rdseed' if args.no_rng else 'host']
+    elif args.no_rng:
+        cmd += ['-cpu','qemu64,-rdrand,-rdseed']
     if disk:
-        if phase == 'cold':
+        if phase != 'install':
             del cmd[1:3]  # remove -cdrom and ISO, boot from this disk alone
         cmd += ['-drive', f'file={disk},format=raw,if=ide,index=0',
                 '-boot', 'order=d' if phase == 'install' else 'order=c']
@@ -158,11 +202,50 @@ def run(args, disk=None, phase='live'):
         summary = re.search(r'SELFTEST_SUMMARY: (\d+)/(\d+)', log.read_text(errors='replace'))
         assert summary and int(summary[1]) > 0 and summary[1] == summary[2], 'Boot selftests failed'
         wait_log('kyroos login:')
+        if phase=='verify':
+            type_keys(list('lockedtest')+['ret'])
+            wait_log('Password: ',8)
+            type_keys(['ret'])
+            wait_log('Login incorrect',8)
+            wait_log('kyroos login:',8,2)
+            type_keys(list('root')+['ret'])
+            wait_log('Password: ',8,2)
+            type_keys(list('wrongtest')+['ret'])
+            wait_log('Login incorrect',15,2)
+            wait_log('kyroos login:',8,3)
         type_keys(list(args.user) + ['ret'])
+        if args.persistence and phase!='install':
+            wait_log('Password: ',8,3 if phase=='verify' else 1)
+            type_keys(list('kyrotest1')+['ret'])
         wait_log('KyroOS Tmux')
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if args.no_rng:
+            enter('rngcheck')
+            wait_log('RNGCHECK: unavailable, TLS rejected',10)
+            print('PASS no entropy, no TLS keys')
+            return
+        if phase in ('seed','verify','recover'):
+            wait_log('KyroFS: persistent root ready', 5)
+            if phase == 'seed':
+                enter('installer --yes')
+                wait_log('installer: refusing to repartition', 8)
+                enter('kpm install kyro-demo')
+                wait_log('kpm: installed kyro-demo', 8)
+                enter('useradd lockedtest')
+                wait_log("user 'lockedtest' created", 8)
+            else:
+                enter('kpm verify kyro-demo')
+                wait_log('kpm: verified kyro-demo', 8)
+                enter('kyro-demo disk')
+                wait_log('SCRIPT: Kyro OS / disk / 1', 8)
+            if phase == 'recover':
+                wait_log('KyroFS: incomplete checkpoint', 5)
+            enter('rootcheck '+phase)
+            wait_log('ROOTCHECK PASS '+phase, 12)
+            print('PASS installed root '+phase,flush=True)
+            return
         if args.gpu:
             wait_log('KyroVK: host Vulkan queue connected', 5)
             enter('gpuinfo')
@@ -189,12 +272,26 @@ def run(args, disk=None, phase='live'):
             print('PASS preinstalled stable catalog, installation before update, execution and refresh')
             return
         if phase == 'install':
-            enter('installer --yes')
+            enter('installer --device /dev/vda --yes')
+            wait_log('installer: unsupported target', 8)
+            if args.persistence:
+                enter('installer --yes')
+                for i, secret in enumerate(('kyrotest1','kyrotest2'),1):
+                    wait_log('New password: ',20,i)
+                    type_keys(list(secret)+['ret'])
+                    wait_log('Retype new password: ',10,i)
+                    type_keys(list(secret)+['ret'])
+            else:
+                enter('installer --yes --test-accounts')
             wait_log('installed successfully!', 100)
             print('PASS installer wrote the temporary guest disk',flush=True)
             return
         enter('posixcheck')
-        wait_log('POSIXCHECK: PASS', 15)
+        wait_log('POSIXCHECK: PASS', 35)
+        enter('rngcheck')
+        wait_log('RNGCHECK: secure source ready',10)
+        enter('net6check')
+        wait_log('NET6CHECK: PASS address conversion and isolated UDP loopback', 8)
         enter('bash /etc/shellcheck.sh demo')
         wait_log('SCRIPT: Kyro OS / demo / 1', 5)
         wait_log('SCRIPT: literal $1', 5)
