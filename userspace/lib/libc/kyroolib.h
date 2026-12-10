@@ -533,6 +533,7 @@ void *memcpy(void *dest, const void *src, size_t n);
 void *memmove(void *dest, const void *src, size_t n);
 void *memset(void *s, int c, size_t n);
 int atoi(const char *s);
+int system(const char *command);
 void *malloc(size_t size);
 void free(void *ptr);
 void *calloc(size_t num, size_t nsize);

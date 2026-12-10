@@ -4,7 +4,22 @@
 #include "kstring.h"
 #include "log.h"
 #include "scheduler.h"
+#include "signal.h"
 
+
+// Child exits record SIGCHLD even after a successful wait. Its default
+// disposition is ignore, so it must not poison later blocking pipe I/O.
+static int interrupted(thread_t *t) {
+  if (!t || t->state == THREAD_DEAD) return 1;
+  uint32_t pending = t->sig_pending & ~t->sig_mask;
+  if (t->sig_handlers[SIGCHLD] == SIG_DFL) pending &= ~(1u << SIGCHLD);
+  while (pending) {
+    unsigned sig = __builtin_ctz(pending);
+    if (t->sig_handlers[sig] != SIG_IGN) return 1;
+    pending &= pending - 1;
+  }
+  return 0;
+}
 
 pipe_t *pipe_create(void) {
   pipe_t *pipe = kmalloc(sizeof(pipe_t));
@@ -48,8 +63,7 @@ long pipe_read(pipe_t *pipe, void *buf, size_t count) {
   // Wait while pipe is empty and write end is still open
   while (pipe->data_size == 0 && !pipe->write_closed && !pipe->read_closed) {
     thread_t *current = get_current_thread();
-    if (!current || current->state == THREAD_DEAD ||
-        (current->sig_pending & ~current->sig_mask)) {
+    if (interrupted(current)) {
       spinlock_release(&pipe->lock);
       return -EINTR;
     }
@@ -58,8 +72,7 @@ long pipe_read(pipe_t *pipe, void *buf, size_t count) {
     schedule(); // Block until data available
     spinlock_acquire(&pipe->lock);
     current = get_current_thread();
-    if (!current || current->state == THREAD_DEAD ||
-        (current->sig_pending & ~current->sig_mask)) {
+    if (interrupted(current)) {
       spinlock_release(&pipe->lock);
       return -EINTR;
     }
@@ -76,18 +89,18 @@ long pipe_read(pipe_t *pipe, void *buf, size_t count) {
     return 0; // EOF
   }
 
-  // Read data from pipe
-  size_t bytes_read = 0;
-  uint8_t *dest = (uint8_t *)buf;
+  size_t bytes_read = count < pipe->data_size ? count : pipe->data_size;
+  size_t first = PIPE_BUF_SIZE - pipe->read_pos;
+  if (first > bytes_read) first = bytes_read;
+  memcpy(buf, pipe->buffer + pipe->read_pos, first);
+  if (first < bytes_read)
+    memcpy((uint8_t *)buf + first, pipe->buffer, bytes_read - first);
+  pipe->read_pos = (pipe->read_pos + bytes_read) % PIPE_BUF_SIZE;
+  pipe->data_size -= bytes_read;
 
-  while (bytes_read < count && pipe->data_size > 0) {
-    dest[bytes_read++] = pipe->buffer[pipe->read_pos];
-    pipe->read_pos = (pipe->read_pos + 1) % PIPE_BUF_SIZE;
-    pipe->data_size--;
-  }
-
-  // Wake up one waiting writer
-  waitqueue_wakeup_one(&pipe->write_queue);
+  // Writers may be waiting for different amounts of room for atomic writes.
+  waitqueue_wakeup_all(&pipe->write_queue);
+  if (pipe->data_size) waitqueue_wakeup_one(&pipe->read_queue);
 
   spinlock_release(&pipe->lock);
   return bytes_read;
@@ -106,15 +119,15 @@ long pipe_write(pipe_t *pipe, const void *buf, size_t count) {
     return -EPIPE; // Broken pipe
   }
 
+  // Reserve enough room for writes up to PIPE_BUF_SIZE in one operation.
+  size_t needed = count <= PIPE_BUF_SIZE ? count : 1;
   long bytes_written = 0;
   const uint8_t *src = (const uint8_t *)buf;
 
   while (bytes_written < (long)count) {
-    // Wait while pipe is full
-    while (pipe->data_size >= PIPE_BUF_SIZE && !pipe->read_closed && !pipe->write_closed) {
+    while (PIPE_BUF_SIZE - pipe->data_size < needed && !pipe->read_closed && !pipe->write_closed) {
       thread_t *current = get_current_thread();
-      if (!current || current->state == THREAD_DEAD ||
-          (current->sig_pending & ~current->sig_mask)) {
+      if (interrupted(current)) {
         spinlock_release(&pipe->lock);
         return bytes_written > 0 ? bytes_written : -EINTR;
       }
@@ -123,8 +136,7 @@ long pipe_write(pipe_t *pipe, const void *buf, size_t count) {
       schedule(); // Block until space available
       spinlock_acquire(&pipe->lock);
       current = get_current_thread();
-      if (!current || current->state == THREAD_DEAD ||
-          (current->sig_pending & ~current->sig_mask)) {
+      if (interrupted(current)) {
         spinlock_release(&pipe->lock);
         return bytes_written > 0 ? bytes_written : -EINTR;
       }
@@ -136,14 +148,20 @@ long pipe_write(pipe_t *pipe, const void *buf, size_t count) {
       return bytes_written > 0 ? bytes_written : (long)-EPIPE;
     }
 
-    // Write one byte
-    pipe->buffer[pipe->write_pos] = src[bytes_written++];
-    pipe->write_pos = (pipe->write_pos + 1) % PIPE_BUF_SIZE;
-    pipe->data_size++;
+    size_t chunk = count - bytes_written;
+    if (chunk > PIPE_BUF_SIZE - pipe->data_size)
+      chunk = PIPE_BUF_SIZE - pipe->data_size;
+    size_t first = PIPE_BUF_SIZE - pipe->write_pos;
+    if (first > chunk) first = chunk;
+    memcpy(pipe->buffer + pipe->write_pos, src + bytes_written, first);
+    if (first < chunk)
+      memcpy(pipe->buffer, src + bytes_written + first, chunk - first);
+    pipe->write_pos = (pipe->write_pos + chunk) % PIPE_BUF_SIZE;
+    bytes_written += chunk;
+    pipe->data_size += chunk;
+    // A large write can block again before returning. Wake the reader now.
+    waitqueue_wakeup_one(&pipe->read_queue);
   }
-
-  // Wake up one waiting reader
-  waitqueue_wakeup_one(&pipe->read_queue);
 
   spinlock_release(&pipe->lock);
   return bytes_written;

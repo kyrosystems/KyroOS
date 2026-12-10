@@ -1,82 +1,39 @@
-#include <kyroolib.h>
+#include <text_input.h>
 
-#define MAX_LINE 1024
-#define MAX_LINES 100
+typedef struct { char *data; size_t capacity, length; } line_t;
 
 int main(int argc, char **argv) {
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: tail [-n LINES] [FILE]...\n");
-        print("Output the last part of files.\n");
-        print_flush();
+    if (argc > 1 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {
+        print("Usage: tail [-n COUNT] [FILE|-]\n");
         return 0;
     }
-    int lines_to_print = 10; // Default
-    const char *filename = NULL;
-
-    // Parse arguments
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
-            lines_to_print = 0;
-            const char *n = argv[i + 1];
-            for (int j = 0; n[j] != '\0'; j++) {
-                if (n[j] >= '0' && n[j] <= '9') {
-                    lines_to_print = lines_to_print * 10 + (n[j] - '0');
-                }
-            }
-            i++;
-        } else {
-            filename = argv[i];
-        }
+    size_t count;
+    FILE *in = line_input(argc,argv,&count);
+    if (!in) return 1;
+    if (!count) return 0;
+    if (count > 65536) { fputs("tail: maximum 65536 lines\n",stderr); return 1; }
+    line_t *ring = calloc(count,sizeof(*ring));
+    if (!ring) return 1;
+    size_t next = 0, filled = 0;
+    // Keep an extra scratch line: probing for EOF must not erase the oldest.
+    line_t pending = {0};
+    ssize_t n;
+    while ((n = getline(&pending.data,&pending.capacity,in)) >= 0) {
+        pending.length = (size_t)n;
+        line_t old = ring[next];
+        ring[next] = pending;
+        pending = old;
+        next = (next+1)%count;
+        if (filled < count) filled++;
     }
-
-    if (!filename) {
-        print("Usage: tail [-n N] <file>\n");
-        return 1;
+    int error = ferror(in);
+    free(pending.data);
+    for (size_t i=0; i<filled; i++) {
+        line_t line = ring[(next+count-filled+i)%count];
+        if (!error && fwrite(line.data,1,line.length,stdout) != line.length) error = 1;
+        free(line.data);
     }
-
-    int fd = open(filename, O_RDONLY);
-    if (fd < 0) {
-        print("tail: cannot open '");
-        print(filename);
-        print("'\n");
-        return 1;
-    }
-
-    // Store all lines in buffer
-    static char lines[MAX_LINES][MAX_LINE];
-    int line_count = 0;
-
-    char line_buf[MAX_LINE];
-    int pos = 0;
-    char c;
-
-    while (read(fd, &c, 1) > 0) {
-        if (c == '\n' || pos >= MAX_LINE - 1) {
-            if (c == '\n') {
-                line_buf[pos] = '\0';
-            } else {
-                line_buf[pos] = c;
-                pos++;
-                continue;
-            }
-
-            if (line_count < MAX_LINES) {
-                strcpy(lines[line_count], line_buf);
-                line_count++;
-            }
-            pos = 0;
-        } else {
-            line_buf[pos++] = c;
-        }
-    }
-    close(fd);
-
-    // Print last N lines
-    int start = (line_count > lines_to_print) ? (line_count - lines_to_print) : 0;
-    for (int i = start; i < line_count; i++) {
-        print(lines[i]);
-        print("\n");
-    }
-
-    return 0;
+    if (in != stdin) fclose(in);
+    free(ring);
+    return error;
 }

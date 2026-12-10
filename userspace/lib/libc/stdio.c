@@ -1,5 +1,6 @@
 #include "stdio.h"
 #include "kyroolib.h"
+#include <errno.h>
 
 static FILE _stdin_file  = {.fd = 0, .eof = 0, .error = 0, .unget = -1};
 static FILE _stdout_file = {.fd = 1, .eof = 0, .error = 0, .unget = -1};
@@ -27,6 +28,7 @@ FILE *fopen(const char *path, const char *mode) {
 
     FILE *f = (FILE *)malloc(sizeof(FILE));
     if (!f) { close(fd); return NULL; }
+    f->child_pid = 0;
     f->fd = fd;
     f->eof = 0;
     f->error = 0;
@@ -34,8 +36,79 @@ FILE *fopen(const char *path, const char *mode) {
     return f;
 }
 
+int fileno(FILE *stream) {
+    if (!stream || stream->fd < 0) { errno = EBADF; return -1; }
+    return stream->fd;
+}
+
+static int command_status(int pid) {
+    int status, rc;
+    do rc = waitpid(pid, &status, 0); while (rc < 0 && errno == EINTR);
+    return rc < 0 ? -1 : status;
+}
+
+int system(const char *command) {
+    if (!command) return access("/bin/sh", X_OK) == 0;
+    char *av[] = {"sh", "-c", (char *)command, "sh", NULL};
+    print_flush();
+    int pid = kyro_spawn("/bin/sh", av, environ);
+    if (pid < 0)
+        return errno == ENOENT || errno == EACCES || errno == ENOEXEC ? 127 << 8 : -1;
+    return command_status(pid);
+}
+
+FILE *popen(const char *command, const char *mode) {
+    if (!command || !mode || (*mode != 'r' && *mode != 'w') || mode[1]) {
+        errno = EINVAL;
+        return NULL;
+    }
+    FILE *stream = malloc(sizeof(*stream));
+    if (!stream) { errno = ENOMEM; return NULL; }
+    int fds[2];
+    if (pipe(fds) < 0) { free(stream); return NULL; }
+    int local = fds[*mode == 'w'], remote = fds[*mode == 'r'];
+    int target = *mode == 'r' ? 1 : 0;
+    // Future popen children must not keep an older writer open across exec.
+    if (fcntl(local,F_SETFD,FD_CLOEXEC) < 0) goto fail;
+    print_flush();
+    int pid = fork();
+    if (pid < 0) goto fail;
+    if (!pid) {
+        close(local);
+        if (remote != target) {
+            if (dup2(remote,target) < 0) exit(127);
+            close(remote);
+        }
+        execl("/bin/sh","sh","-c",command,"sh",(char *)NULL);
+        exit(127);
+        __builtin_unreachable();
+    }
+    close(remote);
+    *stream = (FILE){.fd=local,.unget=-1,.child_pid=pid};
+    return stream;
+fail: {
+        int error = errno;
+        close(local);
+        close(remote);
+        free(stream);
+        errno = error;
+        return NULL;
+    }
+}
+
+int pclose(FILE *stream) {
+    if (!stream || stream->child_pid <= 0) { errno = EINVAL; return -1; }
+    int pid = stream->child_pid;
+    int rc = close(stream->fd), error = errno;
+    free(stream);
+    int status = command_status(pid);
+    if (rc < 0) { errno = error; return -1; }
+    return status;
+}
+
 size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
     if (!stream || size == 0 || nmemb == 0) return 0;
+    if (nmemb > SIZE_MAX/size) { errno = EOVERFLOW; stream->error = 1; return 0; }
     size_t total_bytes = size * nmemb;
     size_t read_bytes = 0;
     uint8_t *dest = (uint8_t *)ptr;
@@ -46,13 +119,16 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
         read_bytes++;
     }
 
-    if (read_bytes < total_bytes) {
+    while (read_bytes < total_bytes) {
         int r = read(stream->fd, dest, total_bytes - read_bytes);
         if (r < 0) {
             stream->error = 1;
+            break;
         } else if (r == 0) {
             stream->eof = 1;
+            break;
         } else {
+            dest += r;
             read_bytes += r;
         }
     }
@@ -61,6 +137,7 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
 
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream) {
     if (!stream || size == 0 || nmemb == 0) return 0;
+    if (nmemb > SIZE_MAX/size) { errno = EOVERFLOW; stream->error = 1; return 0; }
     size_t total_bytes = size * nmemb;
     int w = write(stream->fd, ptr, total_bytes);
     if (w < 0) {
@@ -85,11 +162,13 @@ long ftell(FILE *stream) {
 
 int fclose(FILE *stream) {
     if (!stream) return -1;
-    close(stream->fd);
+    if (stream->child_pid > 0) return pclose(stream);
+    int rc = close(stream->fd);
+    stream->fd = -1;
     if (stream != stdin && stream != stdout && stream != stderr) {
         free(stream);
     }
-    return 0;
+    return rc;
 }
 
 int feof(FILE *stream) {
@@ -130,6 +209,38 @@ int ungetc(int c, FILE *stream) {
     return c;
 }
 
+ssize_t getdelim(char **line, size_t *capacity, int delimiter, FILE *stream) {
+    if (!line || !capacity || !stream) { errno = EINVAL; return -1; }
+    size_t used = 0;
+    for (;;) {
+        int c = fgetc(stream);
+        if (c == EOF) {
+            if (!used || ferror(stream)) return -1;
+            break;
+        }
+        if (!*line || *capacity <= used+1) {
+            if (used > (size_t)INTPTR_MAX/2-2) {
+                errno = EOVERFLOW;
+                stream->error = 1;
+                return -1;
+            }
+            size_t next = used < 64 ? 128 : (used+2)*2;
+            char *p = realloc(*line,next);
+            if (!p) { errno = ENOMEM; stream->error = 1; return -1; }
+            *line = p;
+            *capacity = next;
+        }
+        (*line)[used++] = (char)c;
+        if (c == (unsigned char)delimiter) break;
+    }
+    (*line)[used] = 0;
+    return (ssize_t)used;
+}
+
+ssize_t getline(char **line, size_t *capacity, FILE *stream) {
+    return getdelim(line,capacity,'\n',stream);
+}
+
 char *fgets(char *s, int size, FILE *stream) {
     if (!s || size <= 0 || !stream) return NULL;
     int idx = 0;
@@ -159,6 +270,5 @@ int putchar(int c) {
 }
 
 int vsnprintf(char *str, size_t size, const char *format, va_list ap) {
-    (void)size;
-    return vsprintf(str, format, ap);
+    return _kyro_vsnprintf(str, size, format, ap);
 }

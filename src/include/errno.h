@@ -42,6 +42,7 @@
 #define ENOSYS      38  /* Function not implemented */
 #define ENOTEMPTY   39  /* Directory not empty */
 #define ELOOP       40  /* Too many symbolic links encountered */
+#define EOVERFLOW   75  /* Value too large for the destination type */
 #define EMSGSIZE    90  /* Message too long */
 #define EPROTO      71  /* Protocol error */
 #define EADDRNOTAVAIL 99 /* Cannot assign requested address */

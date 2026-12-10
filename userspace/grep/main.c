@@ -1,73 +1,29 @@
-#include <kyroolib.h>
-
-#define MAX_LINE 1024
+#include <text_input.h>
 
 int main(int argc, char **argv) {
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: grep [PATTERN] [FILE]...\n");
-        print("Search for PATTERN in each FILE.\n");
-        print_flush();
+    if (argc > 1 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {
+        print("Usage: grep [-F] PATTERN [FILE|-]\nSearch for literal text.\n");
         return 0;
     }
-    if (argc < 3) {
-        print("Usage: grep <pattern> <file>\n");
-        return 1;
+    int i = 1;
+    if (i < argc && !strcmp(argv[i],"-F")) i++;
+    if (i < argc && !strcmp(argv[i],"--")) i++;
+    if (i >= argc || argc > i+2) { fputs("grep: expected PATTERN [FILE|-]\n",stderr); return 2; }
+    const char *pattern = argv[i++];
+    FILE *in = text_input(i < argc ? argv[i] : NULL);
+    if (!in) return 2;
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t n;
+    int status = 1;
+    while ((n = getline(&line,&capacity,in)) >= 0) {
+        if (!strstr(line,pattern)) continue;
+        if (fwrite(line,1,n,stdout) != (size_t)n ||
+            (line[n-1] != '\n' && fputs("\n",stdout) < 0)) { status = 2; break; }
+        status = 0;
     }
-
-    const char *pattern = argv[1];
-    const char *filename = argv[2];
-
-    int fd = open(filename, O_RDONLY);
-    if (fd < 0) {
-        print("grep: cannot open '");
-        print(filename);
-        print("'\n");
-        return 1;
-    }
-
-    char line[MAX_LINE];
-    int line_pos = 0;
-    char c;
-    int match = 0;
-
-    while (read(fd, &c, 1) > 0) {
-        if (c == '\n' || line_pos >= MAX_LINE - 1) {
-            if (c == '\n') {
-                line[line_pos] = '\0';
-            } else {
-                line[line_pos] = c;
-                line_pos++;
-                continue;
-            }
-
-            // Simple substring search
-            int pattern_len = strlen(pattern);
-            int line_len = strlen(line);
-            int found = 0;
-
-            for (int i = 0; i <= line_len - pattern_len; i++) {
-                int j;
-                for (j = 0; j < pattern_len; j++) {
-                    if (line[i + j] != pattern[j]) break;
-                }
-                if (j == pattern_len) {
-                    found = 1;
-                    break;
-                }
-            }
-
-            if (found) {
-                print(line);
-                print("\n");
-                match = 1;
-            }
-
-            line_pos = 0;
-        } else {
-            line[line_pos++] = c;
-        }
-    }
-
-    close(fd);
-    return match ? 0 : 1;
+    if (ferror(in)) status = 2;
+    if (in != stdin) fclose(in);
+    free(line);
+    return status;
 }

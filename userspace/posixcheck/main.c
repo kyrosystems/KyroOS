@@ -1,5 +1,6 @@
 #include <kyroolib.h>
 #include <errno.h>
+#include <stdio.h>
 
 static int failures = 0;
 
@@ -10,7 +11,63 @@ static void check(bool ok, const char *name) {
     if (!ok) failures++;
 }
 
+static bool shell_result(const char *cmd, int expected) {
+    int status = system(cmd);
+    return status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == expected;
+}
+
+static void test_command_io(void) {
+    check(system(NULL) && shell_result("exit 37",37),"system reports shell wait status");
+    check(popen("true","rw") == NULL && errno == EINVAL,"popen rejects invalid mode");
+    check(pclose(stdout) == -1 && errno == EINVAL,"pclose rejects ordinary FILE");
+    FILE *f = popen("echo alpha | cat - | cat | cat; exit 9","r");
+    char line[32];
+    bool good = f && fileno(f) >= 0 && fgets(line,sizeof(line),f) &&
+                !strcmp(line,"alpha\n") && fgetc(f)==EOF && feof(f);
+    int status = f ? pclose(f) : -1;
+    check(good && status == (9<<8),"popen four stages, EOF and pclose status");
+    f = popen("cat > /dev/null","w");
+    FILE *other = popen("echo second","r");
+    good = f && fputs("stdin\n",f) == 0;
+    status = f ? pclose(f) : -1;
+    check(good && !status,"popen write and close unused descriptors");
+    good = other && fgets(line,sizeof(line),other) && !strcmp(line,"second\n");
+    status = other ? pclose(other) : -1;
+    check(good && !status,"pclose waits for the specified child");
+    f = popen("posixcheck --emit | cat | cat","r");
+    static unsigned char payload[12289];
+    good = f && fread(payload,1,sizeof(payload),f) == sizeof(payload);
+    for (unsigned i=0; good && i<sizeof(payload); i++) good = payload[i] == (unsigned char)(33 + i%90);
+    status = f ? pclose(f) : -1;
+    check(good && !status,"large pipe write and byte-exact pipeline");
+    check(shell_result("x=$(echo 'two words' | cat | grep two | wc -lw); test \"$x\" = '1 2'",0),
+          "cat grep wc pipeline with combined flags");
+    check(shell_result("x=$(sh -c 'echo z; echo a; echo m' | sort | tail -n 2 | head -n 1); test \"$x\" = m",0),
+          "sort tail head pipeline");
+    check(shell_result("x=$(posixcheck --emit | grep -F ABC | wc -c); test \"$x\" = 12290",0),
+          "long final line survives dynamic getline");
+    check(shell_result("value=$(echo left; echo right; echo); test \"$value\" = 'left\nright'",0),
+          "command substitution strips only trailing newlines");
+    check(shell_result("x=outer; y=$(x=inner; echo \"$(echo $x | cat)\" ); test \"$x/$y\" = outer/inner",0),
+          "nested substitution preserves local variable isolation");
+    check(shell_result("echo a | exit 27",27) && shell_result("exit 43 | true",0),
+          "pipeline uses final status without exiting parent shell");
+    check(shell_result("value=$(exit 12)",12),"assignment inherits substitution status");
+    check(shell_result("echo $(echo unfinished",2) && shell_result("echo hi |",2),
+          "unfinished substitutions and empty stages rejected");
+    check(shell_result("v=$(posixcheck --emit)",2),"oversized substitution drains pipe");
+    check(shell_result("sh -c 'shift; test \"$#\" = 2 && test \"$1\" = \"a b\" && test \"$2\" = \"\"' app skip 'a b' ''",0),
+          "shift keeps argument boundaries");
+    check(shell_result("sh -c 'test \"$@\"' app a = a",0) &&
+          shell_result("sh -c 'test \"$@\"' app a = b",1),"quoted positional argument list");
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1],"--emit")) {
+        static unsigned char data[12289];
+        for (unsigned i=0;i<sizeof(data);i++) data[i] = (unsigned char)(33 + i%90);
+        return write(1,data,sizeof(data)) == (int)sizeof(data) ? 0 : 1;
+    }
     if (argc == 2) {
         char *val = getenv("EXEC_TEST");
         return atoi(argv[1]) == (int)getpid() && val && !strcmp(val,"ok") ? 23 : 24;
@@ -201,6 +258,7 @@ int main(int argc, char **argv) {
         check(WIFEXITED(status) && WEXITSTATUS(status) == 1, "encoded child exit status");
     }
     check(waitpid(getpid(), &status, WNOHANG) == -1, "cannot wait for self");
+    test_command_io();
     print_flush();
     // Console marker lets the host test observe results even under redirection
     int console = open("/dev/console", O_WRONLY);

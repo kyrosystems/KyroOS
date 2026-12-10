@@ -1,5 +1,7 @@
 #include "kyroolib.h"
 #include <shell_test.h>
+#include <errno.h>
+#include <version.h>
 
 #define MAX_LINE 512
 #define MAX_ARGS 32
@@ -448,7 +450,7 @@ static const char *lookup(const char *key) {
     return "";
 }
 
-static int spawn_path(char **argv) {
+static int spawn_path(char **argv, bool replace) {
     static char storage[32][256];
     char *env[33] = {0};
     int count = 0;
@@ -462,7 +464,7 @@ static int spawn_path(char **argv) {
         env[count] = storage[count];
         count++;
     }
-    if (strchr(argv[0], '/')) return kyro_spawn(argv[0], argv, env);
+    if (strchr(argv[0], '/')) return replace ? execve(argv[0],argv,env) : kyro_spawn(argv[0],argv,env);
     const char *p = lookup("PATH");
     while (*p) {
         const char *end = strchr(p, ':');
@@ -473,7 +475,7 @@ static int spawn_path(char **argv) {
             path[n] = '/';
             strcpy(path+n+1,argv[0]);
             if (access(path,X_OK) == 0) {
-                int pid = kyro_spawn(path, argv, env);
+                int pid = replace ? execve(path,argv,env) : kyro_spawn(path,argv,env);
                 if (pid >= 0) return pid;
             }
         }
@@ -483,9 +485,81 @@ static int spawn_path(char **argv) {
     return -1;
 }
 
+static int run_command_line(char *line);
+static int expansion_status;
+
+static int wait_command(int pid) {
+    int status, rc;
+    do rc = waitpid(pid,&status,0); while (rc < 0 && errno == EINTR);
+    if (rc < 0) return 1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (status & 127);
+}
+
+// Each substitution has its own quoting context. The outer parser must skip
+// inner redirects, pipes, comments and list separators before splitting.
+static const char *sub_end(const char *p, unsigned depth) {
+    if (depth > 8) return NULL;
+    char quote = 0;
+    for (; *p; p++) {
+        if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
+        if (*p == quote) { quote = 0; continue; }
+        if (*p == '$' && p[1] == '(' && quote != '\'') {
+            p = sub_end(p+2,depth+1);
+            if (!p) return NULL;
+        } else if (!quote && (*p == '\'' || *p == '"')) quote = *p;
+        else if (!quote && *p == ')') return p;
+    }
+    return NULL;
+}
+
+static int capture(const char *cmd, size_t len, char *out, size_t cap) {
+    int fds[2];
+    if (len >= MAX_LINE || !cap || pipe(fds)) return -1;
+    print_flush();
+    int pid = fork();
+    if (!pid) {
+        close(fds[0]);
+        if (fds[1] != 1) {
+            if (dup2(fds[1],1)<0) exit(1);
+            close(fds[1]);
+        }
+        char line[MAX_LINE];
+        memcpy(line,cmd,len);
+        line[len] = 0;
+        exit(run_command_line(line));
+        __builtin_unreachable();
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return -1; }
+
+    // Drain even oversized output, otherwise a full pipe can prevent exit.
+    // Count pending newlines separately so trailing ones use no word space.
+    size_t used = 0, pending = 0;
+    bool bad = false;
+    char block[256];
+    for (;;) {
+        int n = read(fds[0],block,sizeof(block));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) bad = true;
+        if (n <= 0) break;
+        for (int i=0; i<n && !bad; i++) {
+            if (block[i] == '\n') { if (pending < cap) pending++; continue; }
+            if (!block[i] || used+pending+1 >= cap) { bad = true; break; }
+            memset(out+used,'\n',pending);
+            used += pending;
+            pending = 0;
+            out[used++] = block[i];
+        }
+    }
+    close(fds[0]);
+    expansion_status = wait_command(pid);
+    return bad ? -1 : (int)used;
+}
+
 // Parse expansions into separate storage so values never become shell operators.
 static int parse_args(char *line, char **argv, char **in, char **out, int *append, char *words) {
     int argc = 0, op = 0;
+    expansion_status = 0;
     size_t used = 0;
     *in = *out = NULL;
     *append = 0;
@@ -497,6 +571,18 @@ static int parse_args(char *line, char **argv, char **in, char **out, int *appen
             if (op) goto syntax;
             op = *p++;
             if (op == '>') { *append = *p == '>'; if (*append) p++; }
+            continue;
+        }
+        // A standalone "$@" preserves empty arguments and word boundaries.
+        if (!op && !strncmp(p,"\"$@\"",4) && (!p[4] || strchr(" \t<>",p[4]))) {
+            for (int i=1; i<nargs; i++) {
+                size_t n = strlen(args[i])+1;
+                if (argc >= MAX_ARGS-1 || used+n > MAX_LINE) goto syntax;
+                argv[argc++] = words+used;
+                memcpy(words+used,args[i],n);
+                used += n;
+            }
+            p += 4;
             continue;
         }
         char quote = 0;
@@ -511,6 +597,15 @@ static int parse_args(char *line, char **argv, char **in, char **out, int *appen
                 if (!*p) goto syntax;
                 c = *p++;
             } else if (c == '$' && quote != '\'' && *p) {
+                if (*p == '(') {
+                    const char *end = sub_end(p+1,1);
+                    if (!end) goto syntax;
+                    int n = capture(p+1,end-p-1,words+used,MAX_LINE-used);
+                    if (n < 0) goto syntax;
+                    used += n;
+                    p = end+1;
+                    continue;
+                }
                 bool braces = *p == '{';
                 if (braces) p++;
                 const char *k = p;
@@ -587,12 +682,10 @@ static void get_username(uint32_t uid, char *out, size_t out_len) {
     snprintf(out, out_len, "user%u", uid);
 }
 
-static int run_command_line(char *line);
 static int source_depth = 0;
 static int run_file(const char *path);
 
-static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redir_out, int append_out, int *async_pid_out) {
-    if (async_pid_out) *async_pid_out = -1;
+static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redir_out, int append_out, bool stage) {
     if (argc <= 0 || !argv[0]) return 0;
 
     // Builtin exit handles directly before setting up redirections
@@ -612,7 +705,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
             print_flush();
             return 1;
         }
-        orig_stdin = dup(0);
+        orig_stdin = fcntl(0,F_DUPFD_CLOEXEC,3);
         if (orig_stdin < 0) {
             close(ifd);
             print("sh: too many open files\n");
@@ -632,7 +725,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
             if (orig_stdin >= 0) { dup2(orig_stdin, 0); close(orig_stdin); }
             return 1;
         }
-        orig_stdout = dup(1);
+        orig_stdout = fcntl(1,F_DUPFD_CLOEXEC,3);
         if (orig_stdout < 0) {
             close(ofd);
             if (orig_stdin >= 0) { dup2(orig_stdin, 0); close(orig_stdin); }
@@ -656,6 +749,16 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         ret = argc == 2 ? run_file(argv[1]) : 2;
     } else if (argc == 1 && strchr(argv[0], '=')) {
         ret = assign(argv[0],false);
+        if (!ret) ret = expansion_status;
+    } else if (!strcmp(argv[0],"shift")) {
+        int64_t count = 1;
+        if (argc > 2 || (argc == 2 && test_number(argv[1],&count)) || count < 0) ret = 2;
+        else if (count > (nargs ? nargs-1 : 0)) ret = 1;
+        else if (count) {
+            nargs -= count;
+            for (int i=1; i<nargs; i++) args[i] = args[i+count];
+            args[nargs] = NULL;
+        }
     } else if (!strcmp(argv[0],"export")) {
         for (int i = 1; i < argc; i++) {
             if (strchr(argv[i],'=')) {
@@ -707,7 +810,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         print("\n");
         print_flush();
     } else if (strcmp(argv[0], "version") == 0) {
-        print("KyroOS Beryllium 26.03.12 (Userspace Shell v2.0)\n");
+        print(KYROOS_VERSION_STRING " (KyroOS Shell)\n");
         print_flush();
     } else if (strcmp(argv[0], "win") == 0 || strcmp(argv[0], "tab") == 0 || strcmp(argv[0], "tmux") == 0) {
         if (argc == 1 || strcmp(argv[1], "list") == 0) {
@@ -774,7 +877,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         }
 
         if (argc > 0) {
-            int pid = spawn_path(argv);
+            int pid = spawn_path(argv,stage && !background);
             if (pid < 0) {
                 printf("sh: %s: command not found\n", argv[0]);
                 print_flush();
@@ -783,14 +886,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
                 printf("[job] process %d running in background\n", pid);
                 print_flush();
                 ret = 0;
-            } else if (async_pid_out) {
-                *async_pid_out = pid;
-                ret = 0;
-            } else {
-                int status = 0;
-                waitpid(pid, &status, 0);
-                ret = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (status & 0x7F);
-            }
+            } else ret = wait_command(pid);
         }
     }
 
@@ -813,6 +909,11 @@ static char *operator_at(char *p, bool list) {
     for (; *p; p++) {
         if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
         if (*p == quote) { quote = 0; continue; }
+        if (*p == '$' && p[1] == '(' && quote != '\'') {
+            p = (char *)sub_end(p+2,1);
+            if (!p) return NULL;
+            continue;
+        }
         if (quote) continue;
         if (*p == '"' || *p == '\'') { quote = *p; continue; }
         if (list && (*p == ';' || (*p == '&' && p[1] == '&') || (*p == '|' && p[1] == '|'))) return p;
@@ -829,6 +930,11 @@ static int run_command_line(char *line) {
     char quote = 0;
     for (char *p = line; *p; p++) {
         if (*p == '\\' && quote != '\'' && p[1]) { p++; continue; }
+        if (*p == '$' && p[1] == '(' && quote != '\'') {
+            p = (char *)sub_end(p+2,1);
+            if (!p) { print("sh: unmatched command substitution\n"); return 2; }
+            continue;
+        }
         if (*p == quote) quote = 0;
         else if (!quote && (*p == '"' || *p == '\'')) quote = *p;
         else if (!quote && *p == '#' && (p == line || p[-1] == ' ' || p[-1] == '\t')) { *p = 0; break; }
@@ -988,84 +1094,60 @@ done:
     return rc;
 }
 
+static int run_stage(char *line, bool stage) {
+    char words[MAX_LINE], *argv[MAX_ARGS], *in, *out;
+    int append;
+    int argc = parse_args(line,argv,&in,&out,&append,words);
+    if (argc < 0 || (!argc && stage)) return 2;
+    return execute_command_ex(argc,argv,in,out,append,stage);
+}
+
 static int run_pipeline(char *line) {
-    char words[MAX_LINE], other[MAX_LINE];
-    // Trim leading spaces
-    char *p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p == '\0') return 0;
+    if (!operator_at(line,false)) return run_stage(line,false);
 
-    // Check for pipeline |
-    char *pipe_pos = operator_at(p, false);
-    if (pipe_pos) {
-        *pipe_pos = '\0';
-        char *cmd1_str = p;
-        char *cmd2_str = pipe_pos + 1;
-
-        char *c1_argv[MAX_ARGS], *c2_argv[MAX_ARGS];
-        char *r_in1 = NULL, *r_out1 = NULL, *r_in2 = NULL, *r_out2 = NULL;
-        int a_out1 = 0, a_out2 = 0;
-
-        int c1_argc = parse_args(cmd1_str, c1_argv, &r_in1, &r_out1, &a_out1, words);
-        int c2_argc = parse_args(cmd2_str, c2_argv, &r_in2, &r_out2, &a_out2, other);
-
-        if (c1_argc <= 0 || c2_argc <= 0) {
-            if (c1_argc == 0 || c2_argc == 0) {
-                print("sh: syntax error near '|'\n");
-                print_flush();
-            }
-            return 1;
-        }
-
-        int fds[2];
-        if (pipe(fds) == 0) {
-            int orig_out = dup(1);
-            if (orig_out < 0) {
-                close(fds[0]);
-                close(fds[1]);
-                return 1;
-            }
-            print_flush();
-            dup2(fds[1], 1);
-            close(fds[1]);
-
-            int c1_pid = -1;
-            execute_command_ex(c1_argc, c1_argv, r_in1, NULL, 0, &c1_pid);
-
-            print_flush();
-            dup2(orig_out, 1);
-            close(orig_out);
-
-            int orig_in = dup(0);
-            if (orig_in < 0) {
-                close(fds[0]);
-                if (c1_pid > 0) waitpid(c1_pid, NULL, 0);
-                return 1;
-            }
-            dup2(fds[0], 0);
-            close(fds[0]);
-
-            int ret = execute_command_ex(c2_argc, c2_argv, NULL, r_out2, a_out2, NULL);
-
-            dup2(orig_in, 0);
-            close(orig_in);
-
-            if (c1_pid > 0) {
-                waitpid(c1_pid, NULL, 0);
-            }
-            return ret;
-        }
-        return -1;
+    // Check separators before launching any child. The parent holds at most
+    // one previous read end and one new pipe, regardless of chain length.
+    for (char *p = line; p;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '|') { print("sh: empty pipeline stage\n"); return 2; }
+        p = operator_at(p,false);
+        if (p) p++;
     }
-
-    char *cmd_argv[MAX_ARGS];
-    char *redir_in = NULL;
-    char *redir_out = NULL;
-    int append_out = 0;
-    int parsed_argc = parse_args(p, cmd_argv, &redir_in, &redir_out, &append_out, words);
-    if (parsed_argc < 0) return 1;
-
-    return execute_command_ex(parsed_argc, cmd_argv, redir_in, redir_out, append_out, NULL);
+    int children[MAX_LINE/2+1], count = 0, input = -1, rc = 1;
+    bool failed = false;
+    print_flush();
+    for (;;) {
+        char *next = operator_at(line,false);
+        int fds[2] = {-1,-1};
+        if (next) {
+            *next++ = 0;
+            if (pipe(fds)) { failed = true; break; }
+        }
+        int pid = fork();
+        if (!pid) {
+            if (next) close(fds[0]);
+            if (input >= 0 && input != 0) {
+                if (dup2(input,0)<0) exit(1);
+                close(input);
+            }
+            if (next && fds[1] != 1) {
+                if (dup2(fds[1],1)<0) exit(1);
+                close(fds[1]);
+            }
+            exit(run_stage(line,true));
+            __builtin_unreachable();
+        }
+        if (input >= 0) close(input);
+        if (next) close(fds[1]);
+        input = fds[0];
+        if (pid < 0) { failed = true; break; }
+        children[count++] = pid;
+        if (!next) break;
+        line = next;
+    }
+    if (input >= 0) close(input);
+    for (int i=0; i<count; i++) rc = wait_command(children[i]);
+    return failed ? 1 : rc;
 }
 
 int main(int argc, char *argv[]) {

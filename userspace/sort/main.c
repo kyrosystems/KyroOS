@@ -1,75 +1,56 @@
-#include <kyroolib.h>
+#include <text_input.h>
 
-#define MAX_LINES 1000
-#define MAX_LINE_LEN 256
+// In-place heap sort uses bounded stack space regardless of input order.
+static void sift(char **lines, size_t root, size_t count) {
+    for (size_t child=root*2+1; child<count; child=root*2+1) {
+        if (child+1 < count && strcmp(lines[child],lines[child+1]) < 0) child++;
+        if (strcmp(lines[root],lines[child]) >= 0) break;
+        char *tmp = lines[child];
+        lines[child] = lines[root];
+        lines[root] = tmp;
+        root = child;
+    }
+}
 
 int main(int argc, char **argv) {
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: sort [FILE]...\n");
-        print("Sort lines of text files.\n");
-        print_flush();
+    if (argc > 1 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {
+        print("Usage: sort [FILE|-]\nSort text lines in byte order.\n");
         return 0;
     }
-    if (argc < 2) {
-        print("Usage: sort [file]\n");
-        return 1;
-    }
-
-    const char *filename = argv[1];
-    int fd = open(filename, O_RDONLY);
-    if (fd < 0) {
-        print("sort: cannot open '");
-        print(filename);
-        print("'\n");
-        return 1;
-    }
-
-    // Read all lines
-    static char lines[MAX_LINES][MAX_LINE_LEN];
-    int line_count = 0;
-
-    char line[MAX_LINE_LEN];
-    int pos = 0;
-    char c;
-
-    while (read(fd, &c, 1) > 0 && line_count < MAX_LINES) {
-        if (c == '\n' || pos >= MAX_LINE_LEN - 1) {
-            if (c == '\n') {
-                line[pos] = '\0';
-            } else {
-                line[pos] = c;
-                pos++;
-                continue;
-            }
-
-            if (pos > 0) {
-                strcpy(lines[line_count], line);
-                line_count++;
-            }
-            pos = 0;
-        } else {
-            line[pos++] = c;
+    if (argc > 2) { fputs("sort: expected one input\n",stderr); return 1; }
+    FILE *in = text_input(argc > 1 ? argv[1] : NULL);
+    if (!in) return 1;
+    char **lines = NULL, *line = NULL;
+    size_t total = 0, allocated = 0, capacity = 0;
+    ssize_t n;
+    int error = 0;
+    while ((n = getline(&line,&capacity,in)) >= 0) {
+        if (total == allocated) {
+            if (allocated > SIZE_MAX/2/sizeof(*lines)) { error = 1; break; }
+            allocated = allocated ? allocated*2 : 32;
+            char **p = realloc(lines,allocated*sizeof(*p));
+            if (!p) { error = 1; break; }
+            lines = p;
         }
+        if (line[n-1] == '\n') line[n-1] = 0;
+        lines[total++] = line;
+        line = NULL;
+        capacity = 0;
     }
-    close(fd);
-
-    // Simple bubble sort
-    for (int i = 0; i < line_count - 1; i++) {
-        for (int j = 0; j < line_count - i - 1; j++) {
-            if (strcmp(lines[j], lines[j + 1]) > 0) {
-                char temp[MAX_LINE_LEN];
-                strcpy(temp, lines[j]);
-                strcpy(lines[j], lines[j + 1]);
-                strcpy(lines[j + 1], temp);
-            }
-        }
+    free(line);
+    if (ferror(in)) error = 1;
+    if (in != stdin) fclose(in);
+    for (size_t i=total/2; i>0; i--) sift(lines,i-1,total);
+    for (size_t n=total; n>1; n--) {
+        char *tmp = lines[n-1];
+        lines[n-1] = lines[0];
+        lines[0] = tmp;
+        sift(lines,0,n-1);
     }
-
-    // Print sorted lines
-    for (int i = 0; i < line_count; i++) {
-        print(lines[i]);
-        print("\n");
+    for (size_t i=0; i<total; i++) {
+        if (!error && (fputs(lines[i],stdout)<0 || fputs("\n",stdout)<0)) error = 1;
+        free(lines[i]);
     }
-
-    return 0;
+    free(lines);
+    return error;
 }

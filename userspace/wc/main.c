@@ -1,59 +1,61 @@
-#include <kyroolib.h>
+#include <text_input.h>
 
-#define MAX_LINE 1024
+enum { LINES=1, WORDS=2, BYTES=4 };
+
+static void show(uint64_t *counts, int fields, const char *name) {
+    int printed=0;
+    for (int i=0; i<3; i++) if (fields & (1<<i)) {
+        if (printed++) print(" ");
+        print_u64(counts[i]);
+    }
+    if (name) { print(" "); print(name); }
+    print("\n");
+}
 
 int main(int argc, char **argv) {
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: wc [-l] [-w] [-c] [FILE]...\n");
-        print("Print newline, word, and byte counts for each FILE.\n");
-        print_flush();
-        return 0;
-    }
-    if (argc < 2) {
-        print("Usage: wc <file>\n");
-        return 1;
-    }
-
-    const char *filename = argv[1];
-    int fd = open(filename, O_RDONLY);
-    if (fd < 0) {
-        print("wc: cannot open '");
-        print(filename);
-        print("'\n");
-        return 1;
-    }
-
-    int lines = 0;
-    int words = 0;
-    int bytes = 0;
-    int in_word = 0;
-
-    char c;
-    while (read(fd, &c, 1) > 0) {
-        bytes++;
-
-        if (c == '\n') {
-            lines++;
+    int fields=0, first=1;
+    for (; first<argc; first++) {
+        const char *s = argv[first];
+        if (*s != '-' || !s[1]) break;
+        if (!strcmp(s,"--")) { first++; break; }
+        if (!strcmp(s,"--help") || !strcmp(s,"-h")) {
+            print("Usage: wc [-lwc] [FILE|-]...\n");
+            return 0;
         }
-
-        if (c == ' ' || c == '\n' || c == '\t') {
-            in_word = 0;
-        } else if (!in_word) {
-            in_word = 1;
-            words++;
+        for (s++; *s; s++) {
+            if (*s == 'l') fields |= LINES;
+            else if (*s == 'w') fields |= WORDS;
+            else if (*s == 'c') fields |= BYTES;
+            else { fputs("wc: unsupported option\n",stderr); return 1; }
         }
     }
-
-    close(fd);
-
-    print_u32(lines);
-    print(" ");
-    print_u32(words);
-    print(" ");
-    print_u32(bytes);
-    print(" ");
-    print(filename);
-    print("\n");
-
-    return 0;
+    if (!fields) fields = LINES|WORDS|BYTES;
+    uint64_t totals[3] = {0};
+    int failed=0;
+    int files = first == argc ? 1 : argc-first;
+    for (int i=0;i<files;i++) {
+        const char *name = first == argc ? NULL : argv[first+i];
+        FILE *in = text_input(name);
+        if (!in) { failed=1; continue; }
+        uint64_t counts[3] = {0};
+        unsigned char buf[2048];
+        bool word = false;
+        int n;
+        while ((n=read(fileno(in),buf,sizeof(buf)))>0) {
+            counts[2] += n;
+            for (int j=0;j<n;j++) {
+                unsigned char c = buf[j];
+                if (c == '\n') counts[0]++;
+                bool space = c == ' ' || (c >= '\t' && c <= '\r');
+                if (!space && !word) counts[1]++;
+                word = !space;
+            }
+        }
+        if (n<0) failed=1;
+        if (in != stdin) fclose(in);
+        for (int j=0;j<3;j++) totals[j] += counts[j];
+        show(counts,fields,name);
+    }
+    if (files>1) show(totals,fields,"total");
+    return failed;
 }
