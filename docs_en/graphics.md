@@ -4,6 +4,8 @@ Run `gears` from the console. Look for three rotating red, green and blue gears,
 
 ## Run with hardware acceleration
 
+On build 1853 three consecutive runs on a Radeon RX 480 (RADV, KVM, 1280×800) reported 203.38, 192.00 and 192.00 FPS on the guest clock. All three completed 240 of 240 frames. The last run measured a median completion interval of 3.57 ms and p95 of 13.23 ms. Host rendering took 1.74 ms and 2.18 ms respectively. These observations cannot isolate the effect of batching from variations in host load.
+
 Build 1850 supports host GPU rasterization in Linux QEMU. Install a C compiler, Vulkan headers and loader, a physical GPU driver supporting Vulkan 1.3 with dynamic rendering, `glslangValidator` and QEMU with `ivshmem-plain`. Building the ISO itself requires none of these additional GPU dependencies.
 
 ```sh
@@ -49,6 +51,10 @@ python3 tests/console_smoke.py --long
 ```
 
 The host test checks pixels, depth, resizing and malformed input. Guest screenshots go to `build/test/console/std/gpu/`. Compare like-for-like virtual CPU configurations. The long benchmark runs 240 frames and measures guest clock ticks at 10 ms resolution.
+
+With `--gpu --long --kvm`, open `build/test/console/std/gpu/kvm/bench-ISO_NAME/timings.json` using the ISO name without its extension. The adjacent `renderer.log` contains host monotonic timestamps in nanoseconds. Copy results before repeating. Omit the `kvm` component without KVM.
+
+The `host_render` duration covers command validation, Vulkan work and pixel readback into shared memory. The `completion_interval` includes the guest work before the next submission. There are 239 intervals for 240 frames. Median describes a typical observation and p95 is the nearest-rank 95th percentile. Display latency requires separate measurement. Normal sessions skip profiling. The renderer combines adjacent groups using the same pipeline after validating primitive boundaries.
 
 Run `python3 tests/console_smoke.py --bench --iso FILE.iso`. It renders 24 frames without a frame-rate cap. Divide `fps_x100` by 100. Repeat with the same resolution, VGA model, accelerator and host load. In QEMU at 1280×800, build 1843 measured 2.42 and 2.47 FPS. Build 1844 measured 8.72 and 8.48 FPS. These measurements cover a single scene in emulation. Repeat without `--bench` to compare screenshots of both graphics demos.
 

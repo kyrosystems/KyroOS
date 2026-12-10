@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <math.h>
+#include <time.h>
 #include "../../src/include/kyro_gpu.h"
 #include "vert.h"
 #include "frag.h"
@@ -281,6 +282,9 @@ static int render(kg_bar *bar) {
     unsigned first=0;
     for (unsigned i=0;i<f.draws;i++) {
         kg_draw d=draws[i];
+        // Validation above guarantees complete list primitives, so adjacent
+        // draws with the same pipeline can share one command without reordering.
+        while (i+1<f.draws && draws[i+1].mode==d.mode) d.count+=draws[++i].count;
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelines[d.mode]);
         vkCmdDraw(cmd,d.count,1,first,0);
         first+=d.count;
@@ -306,6 +310,12 @@ static int render(kg_bar *bar) {
     return 1;
 }
 
+static unsigned long long monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) exit(1);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 int main(int argc, char **argv) {
     if (argc!=2) return 2;
     int fd=open(argv[1],O_RDWR | O_NOFOLLOW);
@@ -318,6 +328,10 @@ int main(int argc, char **argv) {
     fprintf(stderr,"KyroVK: Vulkan on %s\n",bar->info.name);
     __atomic_store_n(&bar->magic,KG_MAGIC,__ATOMIC_RELEASE);
     unsigned idle=0;
+    // A bounded opt-in trace for benchmark runs. Normal sessions do no timing.
+    const char *profile=getenv("KYROVK_PROFILE_FRAMES");
+    unsigned remaining=profile && !strcmp(profile,"240") ? 240 :
+                       profile && !strcmp(profile,"24") ? 24 : 0;
     for (;;) {
         if (__atomic_load_n(&bar->state,__ATOMIC_ACQUIRE)!=KG_PENDING) {
             if (idle<500) idle++;
@@ -325,7 +339,13 @@ int main(int argc, char **argv) {
             continue;
         }
         idle=0;
+        unsigned long long start=remaining ? monotonic_ns() : 0;
         int ok=render(bar);
+        if (ok && remaining) {
+            unsigned long long end=monotonic_ns();
+            fprintf(stderr,"KYROVK_FRAME %llu %llu\n",start,end);
+            remaining--;
+        }
         __atomic_store_n(&bar->state,ok ? KG_DONE : KG_ERROR,__ATOMIC_RELEASE);
     }
 }

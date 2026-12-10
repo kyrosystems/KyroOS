@@ -42,6 +42,14 @@ def check(mem):
         assert pixel(w-1, h-1) == 0xff102030
         assert pixel(2, 2) == 0xffe02010
         assert pixel(3, 3) == 0xff0022ff
+    # Split the two depth-tested triangles without changing their order.
+    struct.pack_into('<I', mem, FRAME+16, 3)
+    struct.pack_into('<6I', mem, DRAWS, 0, 3, 0, 3, 2, 1)
+    original = mem[PIXELS:PIXELS+w*h*4]
+    submit(mem)
+    assert mem[PIXELS:PIXELS+w*h*4] == original
+    struct.pack_into('<I', mem, FRAME+16, 2)
+    struct.pack_into('<4I', mem, DRAWS, 0, 6, 2, 1)
     for offset, bad in [(FRAME, 0), (FRAME+4, 2161), (FRAME+12, 131073),
                         (FRAME+16, 4097), (DRAWS, 5), (DRAWS+4, 8),
                         (DRAWS+4, 4), (VERTICES, 0x7fc00000)]:

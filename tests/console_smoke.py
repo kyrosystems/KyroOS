@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import struct
+import statistics
 import zlib
 import socket
 import subprocess
@@ -17,6 +18,19 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def frame_summary(trace, expected):
+    samples = [(int(start), int(end)) for start, end in
+               re.findall(r'^KYROVK_FRAME (\d+) (\d+)$', trace.read_text(), re.M)]
+    assert len(samples) == expected, (len(samples), expected, trace)
+    intervals = [b[1]-a[1] for a,b in zip(samples,samples[1:])]
+    render = [end-start for start,end in samples]
+    def metrics(values):
+        assert min(values) > 0
+        return {'samples': len(values), 'median_ms': statistics.median(values)/1e6,
+                'p95_ms': sorted(values)[(len(values)*95+99)//100-1]/1e6}
+    return {'completion_interval': metrics(intervals), 'host_render': metrics(render)}
 
 
 def main():
@@ -155,7 +169,14 @@ def run(args, disk=None, phase='live'):
     if args.gpu:
         import sys
         cmd = [sys.executable,ROOT/'tools/kyrovk/run.py',*cmd[1:]]
-    proc = subprocess.Popen(cmd, cwd=ROOT, env={**os.environ,'QEMU':args.qemu})
+    env = {**os.environ, 'QEMU':args.qemu}
+    if args.gpu and args.bench:
+        trace = out/'renderer.log'
+        env['KYROVK_PROFILE_FRAMES'] = '240' if args.long else '24'
+        with trace.open('w') as stream:
+            proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stderr=stream)
+    else:
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env)
     sock = None
     try:
         for _ in range(100):
@@ -210,13 +231,13 @@ def run(args, disk=None, phase='live'):
             wait_log('kyroos login:',8,2)
             type_keys(list('root')+['ret'])
             wait_log('Password: ',8,2)
-            type_keys(list('wrongtest')+['ret'])
+            type_keys(list('kyrotest1')+['ret'])  # old password must no longer work
             wait_log('Login incorrect',15,2)
             wait_log('kyroos login:',8,3)
         type_keys(list(args.user) + ['ret'])
         if args.persistence and phase!='install':
             wait_log('Password: ',8,3 if phase=='verify' else 1)
-            type_keys(list('kyrotest1')+['ret'])
+            type_keys(list('kyrotest1' if phase=='seed' else 'updatedtest3')+['ret'])
         wait_log('KyroOS Tmux')
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
@@ -224,6 +245,10 @@ def run(args, disk=None, phase='live'):
         if args.no_rng:
             enter('rngcheck')
             wait_log('RNGCHECK: unavailable, TLS rejected',10)
+            if args.user == 'root':
+                enter('installer --device /dev/sda --yes')
+                wait_log('installer: primary IDE disk unavailable, mounted or volatile',8)
+                print('PASS installer rejects volatile disk')
             print('PASS no entropy, no TLS keys')
             return
         if phase in ('seed','verify','recover'):
@@ -233,6 +258,12 @@ def run(args, disk=None, phase='live'):
                 wait_log('installer: refusing to repartition', 8)
                 enter('kpm install kyro-demo')
                 wait_log('kpm: installed kyro-demo', 8)
+                enter('passwd root')
+                wait_log('New password: ',10)
+                type_keys(list('updatedtest3')+['ret'])
+                wait_log('Retype new password: ',10)
+                type_keys(list('updatedtest3')+['ret'])
+                wait_log('passwd: password updated for root',15)
                 enter('useradd lockedtest')
                 wait_log("user 'lockedtest' created", 8)
             else:
@@ -255,7 +286,13 @@ def run(args, disk=None, phase='live'):
             wait_log('GEARS_BENCH ', 60)
             expected = (240 if args.long else 24) if args.gpu else 0
             wait_log(f'gpu_frames={expected}',5)
-            print(next(line for line in log.read_text(errors='replace').splitlines() if 'GEARS_BENCH ' in line))
+            result = next(line for line in log.read_text(errors='replace').splitlines() if 'GEARS_BENCH ' in line)
+            print(result)
+            if args.gpu:
+                stats = frame_summary(trace, expected)
+                stats.update(iso=iso.name, kvm=args.kvm, guest=result)
+                print(json.dumps(stats))
+                (out/'timings.json').write_text(json.dumps(stats,indent=2)+'\n')
             return
         if args.stable:
             wait_log('DHCP: BOUND!')
@@ -286,6 +323,13 @@ def run(args, disk=None, phase='live'):
             wait_log('installed successfully!', 100)
             print('PASS installer wrote the temporary guest disk',flush=True)
             return
+        if args.user == 'user':
+            enter('su root')
+            wait_log('su: cannot change credentials, root required',8)
+            enter('passwd root')
+            wait_log('passwd: only root can update',8)
+            enter('installer --yes')
+            wait_log('installer: root required',8)
         enter('posixcheck')
         wait_log('POSIXCHECK: PASS', 35)
         enter('rngcheck')
