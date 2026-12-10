@@ -29,7 +29,10 @@ def main():
     ap.add_argument('--network',action='store_true',help='Test KPM using a temporary host-only HTTP server')
     ap.add_argument('--installer',action='store_true',help='Install to a fresh temporary disk, then cold boot without ISO')
     ap.add_argument('--bench',action='store_true',help='Only run the 24-frame gears benchmark')
+    ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
     args = ap.parse_args()
+    if args.stable and (args.bench or args.installer or args.network or args.user != 'root'):
+        ap.error('--stable is a standalone root check')
     if args.bench and args.installer:
         ap.error('choose one mode')
     if args.installer:
@@ -51,6 +54,8 @@ def main():
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.stable:
+        out = out / 'stable'
     if args.bench:
         out = out / ('bench-' + iso.stem)
     if disk:
@@ -136,6 +141,18 @@ def run(args, disk=None, phase='live'):
             enter('gears --bench')
             wait_log('GEARS_BENCH ', 60)
             print(next(line for line in log.read_text(errors='replace').splitlines() if 'GEARS_BENCH ' in line))
+            return
+        if args.stable:
+            wait_log('DHCP: BOUND!')
+            enter('kpm source')
+            wait_log('stable https://raw.githubusercontent.com/',5)
+            enter('kpm update')
+            wait_log('kpm: indexed kyro-script-demo',65)
+            enter('kpm install kyro-script-demo')
+            wait_log('kpm: installed kyro-script-demo',65)
+            enter('kyro-script-demo demo')
+            wait_log('SCRIPT: loop ok',8)
+            print('PASS public stable catalog, download and execution')
             return
         if phase == 'install':
             enter('installer --yes')

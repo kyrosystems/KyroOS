@@ -18,7 +18,7 @@ static inline int wget_read(int fd, tls_session_t *t, void *b, size_t l) {
 #define MAX_HOSTNAME_LEN    256
 
 typedef struct {
-    char     scheme[8];      // "http" or "https" (https not supported temporarily)
+    char     scheme[8];      // "http" or "https" (TLS peer identity verification pending)
     char     host[MAX_URL_PART_LEN];
     uint16_t port;
     char     path[MAX_URL_PART_LEN];
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
             out_file = argv[++i];
         } else if (strcmp(argv[i], "--help") == 0) {
             print("Usage: wget [-v] [-O output] <URL>\n");
-            print("  Supports: http://host[:port]/path\n");
+            print("  Supports HTTP and experimental HTTPS without peer authentication\n");
             print("  DNS resolution supported.\n");
             return 0;
         } else if (argv[i][0] != '-') {
@@ -186,6 +186,7 @@ redirect:;
     tls_session_t *tls = NULL;
     if (strcmp(pu.scheme, "https") == 0) {
         if (verbose) print("wget: Establishing TLS 1.3 handshake...\n");
+        print("wget: warning: TLS certificate and hostname are not verified\n");
         tls = tls_create_session(sockfd, pu.host);
         if (!tls || tls_handshake(tls) != 0) {
             print("wget: TLS 1.3 handshake failed.\n");

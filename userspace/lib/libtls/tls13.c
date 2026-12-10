@@ -663,21 +663,22 @@ static void aes_gcm_crypt(const uint8_t key[16], const uint8_t nonce[12],
 /* ============================================================================
  * Randomness & Socket Helpers
  * ============================================================================ */
-static void fill_random(uint8_t *buf, size_t len) {
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        int r = read(fd, buf, len);
-        close(fd);
-        if (r == (int)len) return;
+static void wipe(void *ptr, size_t n) {
+    volatile uint8_t *p = ptr;
+    while (n--) *p++ = 0;
+}
+
+static int fill_random(uint8_t *buf, size_t len) {
+    int fd = open("/dev/urandom",O_RDONLY);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        int n = read(fd,buf+off,len-off);
+        if (n <= 0) break;
+        off += (size_t)n;
     }
-    uint64_t seed = get_ticks() ^ 0x9e3779b97f4a7c15ULL;
-    uint32_t lo = 0, hi = 0;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    seed ^= ((uint64_t)hi << 32) | lo;
-    for (size_t i = 0; i < len; i++) {
-        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-        buf[i] = (uint8_t)(seed >> 32);
-    }
+    close(fd);
+    return off == len ? 0 : -1;
 }
 
 static int sock_read_exact(int fd, uint8_t *buf, size_t len) {
@@ -748,7 +749,7 @@ static int tls_aead_encrypt_record(uint16_t suite, const uint8_t *key, const uin
 static int tls_aead_decrypt_record(uint16_t suite, const uint8_t *key, const uint8_t iv[12], uint64_t *seq,
                                    const uint8_t hdr[5], const uint8_t *payload, size_t payload_len,
                                    uint8_t *pt_out, size_t *pt_len_out, uint8_t *inner_ctype) {
-    if (payload_len < 17) return -1;
+    if (payload_len < 17 || payload_len > 16640 || *seq == UINT64_MAX) return -1;
     size_t inner_len = payload_len - 16;
     const uint8_t *rx_tag = payload + inner_len;
 
@@ -771,7 +772,7 @@ static int tls_aead_decrypt_record(uint16_t suite, const uint8_t *key, const uin
     }
 
     while (inner_len > 0 && pt_out[inner_len - 1] == 0) inner_len--;
-    if (inner_len == 0) return -1;
+    if (inner_len == 0 || inner_len > 16385) return -1;
     *inner_ctype = pt_out[inner_len - 1];
     *pt_len_out = inner_len - 1;
     return 0;
@@ -781,14 +782,17 @@ static int tls_aead_decrypt_record(uint16_t suite, const uint8_t *key, const uin
  * Public TLS Session API
  * ============================================================================ */
 tls_session_t *tls_create_session(int sockfd, const char *hostname) {
+    if (!hostname || !*hostname || strlen(hostname)>=250 || sockfd<0) return NULL;
     tls_session_t *s = malloc(sizeof(tls_session_t));
     if (!s) return NULL;
     memset(s, 0, sizeof(tls_session_t));
     s->sockfd = sockfd;
     strncpy(s->hostname, hostname, sizeof(s->hostname) - 1);
 
-    fill_random(s->client_random, 32);
-    fill_random(s->client_private_key, 32);
+    if (fill_random(s->client_random,32) || fill_random(s->client_private_key,32)) {
+        tls_destroy_session(s);
+        return NULL;
+    }
 
     static const uint8_t basepoint[32] = {9};
     x25519(s->client_public_key, s->client_private_key, basepoint);
@@ -796,16 +800,20 @@ tls_session_t *tls_create_session(int sockfd, const char *hostname) {
 }
 
 static int tls_read_record_raw(int fd, uint8_t hdr[5], uint8_t *buf, size_t max_len, uint16_t *rlen_out) {
-    for (;;) {
-        if (sock_read_exact(fd, hdr, 5) != 0) return -1;
+    for (int skipped=0; skipped<4; skipped++) {
+        if (sock_read_exact(fd,hdr,5) != 0 || hdr[1]!=3 || hdr[2]!=3) return -1;
         uint16_t rlen = ((uint16_t)hdr[3] << 8) | hdr[4];
-        if (rlen > max_len) return -1;
+        if (rlen > max_len || rlen > (hdr[0] == 0x17 ? 16640 : 16384)) return -1;
         if (rlen > 0 && sock_read_exact(fd, buf, rlen) != 0) return -1;
         /* Ignore legacy ChangeCipherSpec records emitted by TLS 1.3 middlebox compat */
-        if (hdr[0] == 0x14) continue;
+        if (hdr[0] == 0x14) {
+            if (rlen!=1 || buf[0]!=1) return -1;
+            continue;
+        }
         *rlen_out = rlen;
         return 0;
     }
+    return -1;
 }
 
 int tls_handshake(tls_session_t *tls) {
@@ -838,7 +846,9 @@ int tls_handshake(tls_session_t *tls) {
     memcpy(ch + p, tls->client_random, 32); p += 32;
 
     ch[p++] = 32; // legacy_session_id (32 bytes for middlebox compatibility)
-    fill_random(ch + p, 32);
+    uint8_t session_id[32];
+    if (fill_random(session_id,sizeof(session_id))) goto fail;
+    memcpy(ch+p,session_id,sizeof(session_id));
     p += 32;
 
     // Cipher suites: TLS_CHACHA20_POLY1305_SHA256 (0x1303), TLS_AES_128_GCM_SHA256 (0x1301)
@@ -921,45 +931,49 @@ int tls_handshake(tls_session_t *tls) {
     if (hdr[0] != 0x16 || rlen < 42 || rec_buf[0] != 0x02) goto fail;
 
     uint32_t sh_len = ((uint32_t)rec_buf[1] << 16) | ((uint32_t)rec_buf[2] << 8) | rec_buf[3];
-    if (4u + sh_len > rlen) goto fail;
+    if (4u + sh_len != rlen || rec_buf[4]!=3 || rec_buf[5]!=3) goto fail;
     sha256_update(&transcript, rec_buf, 4u + sh_len);
 
     size_t sp = 4;
     sp += 2; // legacy version
     memcpy(tls->server_random, rec_buf + sp, 32); sp += 32;
     uint8_t sess_id_len = rec_buf[sp++];
-    if (sp + sess_id_len + 3 > 4u + sh_len) goto fail;
+    if (sess_id_len != sizeof(session_id) || sp + sess_id_len + 3 > rlen ||
+        memcmp(rec_buf+sp,session_id,sizeof(session_id))) goto fail;
     sp += sess_id_len;
 
     tls->cipher_suite = ((uint16_t)rec_buf[sp] << 8) | rec_buf[sp + 1];
     sp += 2;
     if (tls->cipher_suite != TLS_CIPHER_CHACHA20_POLY1305_SHA256 &&
         tls->cipher_suite != TLS_CIPHER_AES_128_GCM_SHA256) goto fail;
-    sp += 1; // compression method
+    if (rec_buf[sp++] != 0) goto fail; // TLS 1.3 permits only null compression
 
     bool got_tls13 = false, got_keyshare = false;
     if (sp + 2 <= 4u + sh_len) {
         uint16_t sh_ext_len = ((uint16_t)rec_buf[sp] << 8) | rec_buf[sp + 1];
         sp += 2;
         size_t ext_end = sp + sh_ext_len;
-        if (ext_end > 4u + sh_len) goto fail;
+        if (ext_end != 4u + sh_len) goto fail;
         while (sp + 4 <= ext_end) {
             uint16_t etype = ((uint16_t)rec_buf[sp] << 8) | rec_buf[sp + 1];
             uint16_t elen  = ((uint16_t)rec_buf[sp + 2] << 8) | rec_buf[sp + 3];
             sp += 4;
             if (sp + elen > ext_end) goto fail;
             if (etype == 0x002B && elen == 2 && rec_buf[sp] == 0x03 && rec_buf[sp + 1] == 0x04) {
+                if (got_tls13) goto fail;
                 got_tls13 = true;
             } else if (etype == 0x0033 && elen == 36) {
                 uint16_t grp = ((uint16_t)rec_buf[sp] << 8) | rec_buf[sp + 1];
                 uint16_t klen = ((uint16_t)rec_buf[sp + 2] << 8) | rec_buf[sp + 3];
-                if (grp == 0x001D && klen == 32) {
+                if (grp != 0x001D || klen != 32 || got_keyshare) goto fail;
+                {
                     memcpy(tls->server_public_key, rec_buf + sp + 4, 32);
                     got_keyshare = true;
                 }
-            }
+            } else goto fail;
             sp += elen;
         }
+        if (sp != ext_end) goto fail;
     }
     if (!got_tls13 || !got_keyshare) goto fail;
 
@@ -968,6 +982,7 @@ int tls_handshake(tls_session_t *tls) {
 
     uint8_t zeros32[32], empty_hash[32];
     memset(zeros32, 0, 32);
+    if (!memcmp(tls->shared_secret,zeros32,32)) goto fail;
     sha256_oneshot("", 0, empty_hash);
 
     uint8_t early_secret[32], derived1[32], handshake_secret[32];
@@ -997,6 +1012,10 @@ int tls_handshake(tls_session_t *tls) {
 
     /* ---- Read Encrypted Server Handshake Messages until Server Finished ---- */
     size_t hs_len_buf = 0;
+    // A non-PSK handshake must have this flight. This validates framing
+    // and order only. It does not authenticate the certificate or signature.
+    const uint8_t flight[] = {8,11,15,20};
+    unsigned step = 0;
     bool got_server_finished = false;
     while (!got_server_finished) {
         if (tls_read_record_raw(tls->sockfd, hdr, rec_buf, 18432, &rlen) != 0) goto fail;
@@ -1009,7 +1028,7 @@ int tls_handshake(tls_session_t *tls) {
             goto fail;
         }
         if (inner_ctype == 0x15) goto fail; // Alert
-        if (inner_ctype != 0x16) continue;
+        if (inner_ctype != 0x16) goto fail;
         if (hs_len_buf + pt_len > 32768) goto fail;
         memcpy(hs_buf + hs_len_buf, pt_buf, pt_len);
         hs_len_buf += pt_len;
@@ -1021,7 +1040,26 @@ int tls_handshake(tls_session_t *tls) {
                             ((uint32_t)hs_buf[hp + 2] << 8) | hs_buf[hp + 3];
             if (hp + 4u + mlen > hs_len_buf) break;
 
+            if (step >= sizeof(flight) || mtype != flight[step++]) goto fail;
+            const uint8_t *body = hs_buf+hp+4;
+            if (mtype == 8 && (mlen<2 || 2u+((unsigned)body[0]<<8)+body[1]!=mlen)) goto fail;
+            if (mtype == 11) {
+                if (mlen<9 || body[0] || 4u+((unsigned)body[1]<<16)+((unsigned)body[2]<<8)+body[3]!=mlen)
+                    goto fail;
+                size_t at=4;
+                while (at<mlen) {
+                    if (mlen-at<5) goto fail;
+                    size_t size=((unsigned)body[at]<<16)+((unsigned)body[at+1]<<8)+body[at+2];
+                    if (!size || size>mlen-at-5) goto fail;
+                    at+=3+size;
+                    size=((unsigned)body[at]<<8)+body[at+1];
+                    if (size>mlen-at-2) goto fail;
+                    at+=2+size;
+                }
+            }
+            if (mtype == 15 && (mlen<5 || 4u+((unsigned)body[2]<<8)+body[3]!=mlen)) goto fail;
             if (mtype == 0x14) { // Server Finished
+                if (hp+4u+mlen != hs_len_buf) goto fail;
                 if (mlen != 32) goto fail;
                 uint8_t cur_hash[32], expected_fin[32];
                 sha256_snapshot(&transcript, cur_hash);
@@ -1073,6 +1111,8 @@ int tls_handshake(tls_session_t *tls) {
     }
     if (sock_write_all(tls->sockfd, rec_buf, cfin_rec_len) != 0) goto fail;
 
+    wipe(tls->client_private_key,32);
+    wipe(tls->shared_secret,32);
     tls->is_established = true;
     free(rec_buf);
     free(pt_buf);
@@ -1080,6 +1120,9 @@ int tls_handshake(tls_session_t *tls) {
     return 0;
 
 fail:
+    wipe(tls->client_private_key,32);
+    wipe(tls->shared_secret,32);
+    tls->is_established = false;
     free(rec_buf);
     free(pt_buf);
     free(hs_buf);
@@ -1133,8 +1176,8 @@ int tls_recv(tls_session_t *tls, void *buf, size_t len) {
         uint16_t rlen = 0;
         if (tls_read_record_raw(tls->sockfd, hdr, rec, 18432, &rlen) != 0) {
             free(rec);
-            tls->eof = true;
-            return 0;
+            tls->is_established = false;
+            return -1; // transport EOF without close_notify
         }
         if (hdr[0] != 0x17) {
             free(rec);
@@ -1177,6 +1220,7 @@ int tls_recv(tls_session_t *tls, void *buf, size_t len) {
 
 void tls_destroy_session(tls_session_t *tls) {
     if (tls) {
+        wipe(tls,sizeof(*tls));
         free(tls);
     }
 }

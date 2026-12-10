@@ -1,8 +1,12 @@
 #include <kpm.h>
 
+// Snapshot pin is updated only after verifying the published index locally.
+#define STABLE_URL "https://raw.githubusercontent.com/kyrosystems/kpm-stable/index/catalog.kpmidx"
+#define STABLE_SHA "bf73f03cb572b3f4ddbbee08ca2a241354fbbe8f32933a5fac3f54fc247cdfb2"
+
 static int usage(int rc) {
     print("kpm list | search [text] | show ID | install ID|FILE.kpm | upgrade ID|FILE.kpm\n"
-          "kpm verify ID | remove ID | update CATALOG_OR_MANIFEST_URL SHA256\n");
+          "kpm verify ID | remove ID | source | update [SHA256 | URL SHA256]\n");
     return rc;
 }
 
@@ -12,8 +16,14 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd,"--help") || !strcmp(cmd,"-h")) return usage(0);
     if (!strcmp(cmd,"list") && argc <= 2) return list(DB,"");
     if (!strcmp(cmd,"search") && argc <= 3) return list(REPO,id);
-    if (!strcmp(cmd,"update") && argc == 4) {
+    if (!strcmp(cmd,"source") && argc == 2) {
+        print("stable " STABLE_URL "\nSHA256 " STABLE_SHA "\n");
+        return 0;
+    }
+    if (!strcmp(cmd,"update") && argc <= 4) {
         if (geteuid()) { print("kpm: root required\n"); return 1; }
+        if (argc == 2) return update_manifest(STABLE_URL,STABLE_SHA);
+        if (argc == 3) return update_manifest(STABLE_URL,id);
         return update_manifest(id,argv[3]);
     }
     if (argc != 3 || !*id) return usage(2);
