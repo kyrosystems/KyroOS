@@ -1,4 +1,5 @@
 #include "kyroolib.h"
+#include <errno.h>
 
 int main(int argc, char *argv[]) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
@@ -19,7 +20,12 @@ int main(int argc, char *argv[]) {
     }
 
     int rc = ioctl(fd, 2, argv[1]);
+    int failure = errno;
     close(fd);
+    if (rc < 0 && failure == EBUSY) {
+        print("rmmod: module or loader busy, check lsmod\n");
+        return 1;
+    }
     if (rc < 0) {
         puts("rmmod: failed to unload module '");
         puts(argv[1]);

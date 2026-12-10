@@ -14,7 +14,7 @@ $(KO): $(OBJ)
 	cp -f $(OBJ) $(KO)
 	# Signing step would happen here with a userspace tool
 
-$(OBJ): $(SRC)
+$(OBJ): $(SRC) ../../src/include/lkm.h ../../src/include/log.h
 	$(CC) $(K_CFLAGS) -o $@ $<
 
 clean:

@@ -85,21 +85,32 @@ static uint64_t find_kernel_symbol(const char *name) {
     return 0;
 }
 
+// Module init and exit may sleep. Never spin or disable interrupts while
+// waiting for a competing operation, including a recursive load from init.
+static bool enter_manager(lkm_manager_t *mgr) {
+    return !__atomic_test_and_set(&mgr->busy,__ATOMIC_ACQUIRE);
+}
+
+static void leave_manager(lkm_manager_t *mgr) {
+    __atomic_clear(&mgr->busy,__ATOMIC_RELEASE);
+}
+
 // DevFS interface for /dev/lkm
 static uint32_t lkm_dev_read(vfs_node_t *node, uint64_t offset, uint32_t size, uint8_t *buffer) {
     (void)node;
     char text[1024];
     int len = 0;
+    if (!enter_manager(&g_lkm_manager)) return 0;
     kernel_module_t *mod = g_lkm_manager.modules;
-    len += ksprintf(text + len, "MODULE               SIZE     ADDRESS            REFS\n");
+    len += ksprintf(text + len, "MODULE               SIZE     ABI     REFS\n");
     len += ksprintf(text + len, "-----------------------------------------------------\n");
     if (!mod) {
         len += ksprintf(text + len, "(no modules loaded)\n");
     } else {
         while (mod) {
             char line[256];
-            int n = ksprintf(line, "%s  %u bytes  addr:0x%x  refs:%d\n",
-                             mod->name, (uint32_t)mod->size, (uint64_t)mod->base, mod->refcount);
+            int n = ksprintf(line, "%s  %u bytes  abi:%u  refs:%d\n",
+                             mod->name, (uint32_t)mod->size, LKM_ABI_VERSION, mod->refcount);
             if (n <= 0 || len + n >= (int)sizeof(text)) break;
             memcpy(text + len, line, (size_t)n);
             len += n;
@@ -107,6 +118,7 @@ static uint32_t lkm_dev_read(vfs_node_t *node, uint64_t offset, uint32_t size, u
             mod = mod->next;
         }
     }
+    leave_manager(&g_lkm_manager);
     if (offset >= (uint64_t)len) return 0;
     uint32_t avail = len - offset;
     if (size > avail) size = avail;
@@ -146,6 +158,7 @@ static int lkm_dev_ioctl(vfs_node_t *node, int request, void *argp) {
 void lkm_manager_init(lkm_manager_t *mgr) {
     mgr->modules = NULL;
     mgr->module_count = 0;
+    mgr->busy = 0;
 
     // Register /dev/lkm node for userspace inspection and control
     vfs_node_t *dev = kmalloc(sizeof(vfs_node_t));
@@ -163,7 +176,7 @@ void lkm_manager_init(lkm_manager_t *mgr) {
     klog(LOG_INFO, "LKM: Module manager initialized, /dev/lkm registered.");
 }
 
-kernel_module_t *lkm_find_module(lkm_manager_t *mgr, const char *name) {
+static kernel_module_t *lkm_find_module(lkm_manager_t *mgr, const char *name) {
     kernel_module_t *mod = mgr->modules;
     while (mod) {
         if (strcmp(mod->name, name) == 0) {
@@ -174,7 +187,65 @@ kernel_module_t *lkm_find_module(lkm_manager_t *mgr, const char *name) {
     return NULL;
 }
 
-int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out_module) {
+// All non-NOBITS sections must already have been bounds checked.
+static int check_metadata(lkm_manager_t *mgr, const uint8_t *data, const Elf64_Ehdr *eh,
+                          const Elf64_Shdr *sections, kernel_module_t **providers,
+                          unsigned *provider_count) {
+    if (eh->e_shstrndx >= eh->e_shnum) return -ENOEXEC;
+    const Elf64_Shdr *names = &sections[eh->e_shstrndx];
+    if (names->sh_type != SHT_STRTAB || !names->sh_size ||
+        data[names->sh_offset+names->sh_size-1]) return -ENOEXEC;
+    const char *strings = (const char *)(data+names->sh_offset);
+    const Elf64_Shdr *abi = NULL, *requires = NULL;
+
+    for (unsigned i=0; i<eh->e_shnum; i++) {
+        const Elf64_Shdr *s = &sections[i];
+        if (s->sh_name >= names->sh_size) return -ENOEXEC;
+        const char *name = strings + s->sh_name;
+        if (!strcmp(name,".kyro.abi")) {
+            if (abi || s->sh_type != SHT_PROGBITS || s->sh_flags != SHF_ALLOC ||
+                s->sh_size != sizeof(lkm_abi_t)) return -ENOEXEC;
+            abi = s;
+        } else if (!strcmp(name,".kyro.requires")) {
+            if (requires || s->sh_type != SHT_PROGBITS || s->sh_flags != SHF_ALLOC ||
+                !s->sh_size || s->sh_size % sizeof(lkm_name_t) ||
+                s->sh_size > LKM_MAX_REQUIRES*sizeof(lkm_name_t)) return -ENOEXEC;
+            requires = s;
+        }
+    }
+    if (!abi) {
+        klog(LOG_ERROR,"LKM: missing .kyro.abi, rebuild with the current lkm.h");
+        return -ENOEXEC;
+    }
+    lkm_abi_t tag;
+    memcpy(&tag,data+abi->sh_offset,sizeof(tag));
+    if (tag.magic != LKM_ABI_MAGIC || tag.version != LKM_ABI_VERSION) {
+        klog(LOG_ERROR,"LKM: incompatible module ABI %u, expected %u",tag.version,LKM_ABI_VERSION);
+        return -ENOEXEC;
+    }
+    if (!requires) return 0;
+    const lkm_name_t *ids = (const lkm_name_t *)(data+requires->sh_offset);
+    unsigned count = requires->sh_size/sizeof(lkm_name_t);
+    for (unsigned i=0; i<count; i++) {
+        if (!ids[i][0] || ids[i][sizeof(lkm_name_t)-1]) return -ENOEXEC;
+        kernel_module_t *provider = lkm_find_module(mgr,ids[i]);
+        if (!provider) {
+            klog(LOG_ERROR,"LKM: required module '%s' is not loaded",ids[i]);
+            return -ENOENT;
+        }
+        for (unsigned j=0; j<i; j++) if (provider == providers[j]) return -ENOEXEC;
+        providers[i] = provider;
+    }
+    *provider_count = count;
+    return 0;
+}
+
+static void release_providers(kernel_module_t *mod) {
+    while (mod->provider_count) mod->providers[--mod->provider_count]->refcount--;
+}
+
+static int lkm_load_from_buffer(lkm_manager_t *mgr, const uint8_t *data, size_t size,
+                                kernel_module_t **out_module) {
     klog(LOG_INFO, "LKM: Loading module from buffer (%u bytes).", size);
 
     if (size < sizeof(Elf64_Ehdr)) {
@@ -219,6 +290,11 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
         }
     }
 
+    kernel_module_t *providers[LKM_MAX_REQUIRES];
+    unsigned provider_count = 0;
+    int rc = check_metadata(mgr,data,ehdr,shdr,providers,&provider_count);
+    if (rc) return rc;
+
     // Track loaded addresses for each section
     uint64_t *section_addrs = kmalloc(ehdr->e_shnum * sizeof(uint64_t));
     if (!section_addrs) {
@@ -232,11 +308,15 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
     for (int i = 0; i < ehdr->e_shnum; i++) {
         if (shdr[i].sh_flags & 0x2 /* SHF_ALLOC */) {
             size_t align = shdr[i].sh_addralign ? shdr[i].sh_addralign : 1;
-            if (shdr[i].sh_size > 0x10000000ULL || align > 4096 || (align & (align-1)) || total_size > 64*1024*1024) {
+            if (align > 4096 || (align & (align-1))) {
                 kfree(section_addrs);
                 return -1;
             }
             total_size = (total_size + align - 1) & ~(align - 1);
+            if (shdr[i].sh_size > 64u*1024*1024 - total_size) {
+                kfree(section_addrs);
+                return -E2BIG;
+            }
             total_size += shdr[i].sh_size;
         }
     }
@@ -289,12 +369,15 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
                 return -1;
             }
             const Elf64_Shdr *symsec = &shdr[shdr[i].sh_link];
-            if (symsec->sh_link >= ehdr->e_shnum) {
+            if (symsec->sh_type != SHT_SYMTAB || symsec->sh_link >= ehdr->e_shnum ||
+                shdr[i].sh_entsize != sizeof(Elf64_Rela) || shdr[i].sh_size % sizeof(Elf64_Rela)) {
                 kfree(module_base);
                 kfree(section_addrs);
                 return -1;
             }
             const Elf64_Shdr *strsec = &shdr[symsec->sh_link];
+            if (strsec->sh_type != SHT_STRTAB || symsec->sh_entsize != sizeof(Elf64_Sym) ||
+                symsec->sh_size % sizeof(Elf64_Sym)) goto bad_module;
             uint32_t sym_count = (uint32_t)(symsec->sh_size / sizeof(Elf64_Sym));
             uint8_t *target_base = (uint8_t *)section_addrs[target_sec];
 
@@ -388,10 +471,14 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
     // Locate module_init and module_exit symbols
     lkm_init_t init_func = NULL;
     lkm_exit_t exit_func = NULL;
+    lkm_can_unload_t guard = NULL;
+    bool has_guard = false;
 
     for (int i = 0; i < ehdr->e_shnum; i++) {
         if (shdr[i].sh_type == SHT_SYMTAB) {
-            if (shdr[i].sh_link >= ehdr->e_shnum) continue;
+            if (shdr[i].sh_link >= ehdr->e_shnum || shdr[shdr[i].sh_link].sh_type != SHT_STRTAB ||
+                shdr[i].sh_entsize != sizeof(Elf64_Sym) || shdr[i].sh_size % sizeof(Elf64_Sym))
+                goto bad_module;
             const Elf64_Shdr *strsec = &shdr[shdr[i].sh_link];
             const Elf64_Sym *syms = (const Elf64_Sym *)(data + shdr[i].sh_offset);
             const char *sym_strs = (const char *)(data + strsec->sh_offset);
@@ -402,13 +489,18 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
                 if (syms[s].st_shndx < ehdr->e_shnum && section_addrs[syms[s].st_shndx]) {
                     size_t size = shdr[syms[s].st_shndx].sh_size;
                     if (syms[s].st_value >= size) continue;
-                    if ((!strcmp(sname, "__lkm_init_ptr") || !strcmp(sname, "__lkm_exit_ptr")) &&
+                    if ((!strcmp(sname, "__lkm_init_ptr") || !strcmp(sname, "__lkm_exit_ptr") ||
+                         !strcmp(sname, "__lkm_can_unload_ptr")) &&
                         size - syms[s].st_value < sizeof(void *)) goto bad_module;
                     uint64_t sym_addr = section_addrs[syms[s].st_shndx] + syms[s].st_value;
                     if (strcmp(sname, "__lkm_init_ptr") == 0) {
                         init_func = *(lkm_init_t *)sym_addr;
                     } else if (strcmp(sname, "module_init") == 0) {
                         if (!init_func) init_func = (lkm_init_t)sym_addr;
+                    } else if (!strcmp(sname, "__lkm_can_unload_ptr")) {
+                        if (has_guard) goto bad_module;
+                        guard = *(lkm_can_unload_t *)sym_addr;
+                        has_guard = true;
                     } else if (strcmp(sname, "__lkm_exit_ptr") == 0) {
                         exit_func = *(lkm_exit_t *)sym_addr;
                     } else if (strcmp(sname, "module_exit") == 0) {
@@ -419,13 +511,14 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
         }
     }
 
-    bool init_ok = false, exit_ok = !exit_func;
+    bool init_ok = false, exit_ok = !exit_func, guard_ok = !has_guard;
     for (unsigned i = 0; i < ehdr->e_shnum; i++) {
         if (!section_addrs[i] || !(shdr[i].sh_flags & 4)) continue;
         if ((uintptr_t)init_func - section_addrs[i] < shdr[i].sh_size) init_ok = true;
         if ((uintptr_t)exit_func - section_addrs[i] < shdr[i].sh_size) exit_ok = true;
+        if ((uintptr_t)guard - section_addrs[i] < shdr[i].sh_size) guard_ok = true;
     }
-    if (!init_ok || !exit_ok) goto bad_module;
+    if (!init_ok || !exit_ok || !guard_ok) goto bad_module;
     kfree(section_addrs);
 
     // Create module structure
@@ -442,7 +535,12 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
     mod->size = total_size;
     mod->init = init_func;
     mod->exit = exit_func;
+    mod->can_unload = guard;
     mod->refcount = 1;
+    for (unsigned i=0; i<provider_count; i++) {
+        mod->providers[mod->provider_count++] = providers[i];
+        providers[i]->refcount++;
+    }
 
     klog(LOG_INFO, "LKM: Module loaded at %p (init=%p, exit=%p).", mod->base, mod->init, mod->exit);
 
@@ -451,6 +549,7 @@ int lkm_load_from_buffer(const uint8_t *data, size_t size, kernel_module_t **out
         int result = mod->init();
         if (result != 0) {
             klog(LOG_ERROR, "LKM: Module init failed with code %d.", result);
+            release_providers(mod);
             kfree(mod);
             kfree(module_base);
             return -1;
@@ -466,7 +565,7 @@ bad_module:
     return -ENOEXEC;
 }
 
-int lkm_load_module(lkm_manager_t *mgr, const char *path) {
+static int load_locked(lkm_manager_t *mgr, const char *path) {
     klog(LOG_INFO, "LKM: Loading module from '%s'.", path);
 
     // Extract basename for module name
@@ -490,6 +589,8 @@ int lkm_load_module(lkm_manager_t *mgr, const char *path) {
         return -1;
     }
 
+    if (!(node->flags & VFS_FILE)) return -EINVAL;
+    if (node->length > 8u*1024*1024) return -E2BIG;
     if (node->length == 0) {
         klog(LOG_ERROR, "LKM: Module file is empty.");
         return -1;
@@ -509,12 +610,11 @@ int lkm_load_module(lkm_manager_t *mgr, const char *path) {
     }
 
     kernel_module_t *mod = NULL;
-    int result = lkm_load_from_buffer(buffer, bytes_read, &mod);
+    int result = lkm_load_from_buffer(mgr, buffer, bytes_read, &mod);
     kfree(buffer);
 
-    if (result != 0 || !mod) {
-        return -1;
-    }
+    if (result) return result;
+    if (!mod) return -ENOEXEC;
 
     strcpy(mod->name, name);
     mod->next = mgr->modules;
@@ -525,7 +625,14 @@ int lkm_load_module(lkm_manager_t *mgr, const char *path) {
     return 0;
 }
 
-void lkm_unload_module_internal(kernel_module_t *mod) {
+int lkm_load_module(lkm_manager_t *mgr, const char *path) {
+    if (!enter_manager(mgr)) return -EBUSY;
+    int rc = load_locked(mgr,path);
+    leave_manager(mgr);
+    return rc;
+}
+
+static void lkm_unload_module_internal(kernel_module_t *mod) {
     if (!mod) return;
 
     if (mod->exit) {
@@ -533,13 +640,14 @@ void lkm_unload_module_internal(kernel_module_t *mod) {
         mod->exit();
     }
 
+    release_providers(mod);
     if (mod->base) {
         kfree(mod->base);
     }
     kfree(mod);
 }
 
-int lkm_unload_module(lkm_manager_t *mgr, const char *name) {
+static int unload_locked(lkm_manager_t *mgr, const char *name) {
     klog(LOG_INFO, "LKM: Unloading module '%s'.", name);
 
     kernel_module_t *mod = mgr->modules;
@@ -549,7 +657,12 @@ int lkm_unload_module(lkm_manager_t *mgr, const char *name) {
         if (strcmp(mod->name, name) == 0) {
             if (mod->refcount > 1) {
                 klog(LOG_ERROR, "LKM: Module '%s' in use (refcount=%d).", name, mod->refcount);
-                return -1;
+                return -EBUSY;
+            }
+
+            if (mod->can_unload && !mod->can_unload()) {
+                klog(LOG_WARN,"LKM: Module '%s' refused detach",name);
+                return -EBUSY;
             }
 
             if (prev) {
@@ -571,12 +684,21 @@ int lkm_unload_module(lkm_manager_t *mgr, const char *name) {
     return -1;
 }
 
+int lkm_unload_module(lkm_manager_t *mgr, const char *name) {
+    if (!enter_manager(mgr)) return -EBUSY;
+    int rc = unload_locked(mgr,name);
+    leave_manager(mgr);
+    return rc;
+}
+
 void lkm_list_modules(lkm_manager_t *mgr) {
+    if (!enter_manager(mgr)) return;
     klog_print_str("Loaded modules:\n", true);
     klog_print_str("----------------\n", true);
 
     if (!mgr->modules) {
         klog_print_str("  (none)\n", true);
+        leave_manager(mgr);
         return;
     }
 
@@ -587,4 +709,5 @@ void lkm_list_modules(lkm_manager_t *mgr) {
         klog_print_str(buf, true);
         mod = mod->next;
     }
+    leave_manager(mgr);
 }
