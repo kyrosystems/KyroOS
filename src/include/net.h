@@ -44,6 +44,7 @@ typedef struct net_dev {
 
     // Linked list for multiple network devices
     struct net_dev* next;
+    struct ipv6_if *ip6;
 } net_dev_t;
 
 // Global list of network devices

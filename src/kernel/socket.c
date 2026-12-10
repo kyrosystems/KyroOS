@@ -6,6 +6,7 @@
 #include "kstring.h"
 #include "log.h"
 #include "net.h"
+#include "ipv6.h"
 #include "udp.h"
 #include "tcp.h"
 #include "thread.h"
@@ -190,9 +191,15 @@ socket_t *sock_create(int domain, int type, int protocol) {
 }
 
 /* ── sock_bind ───────────────────────────────────────────────────────────── */
-int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
+int sock_bind(socket_t *sock, const socket_address_t *endpoint) {
+    const sockaddr_in_t *addr = endpoint ? &endpoint->v4 : NULL;
     if (!sock || !addr || addr->sin_family != sock->domain || sock->state != SOCK_STATE_CREATED)
         return -EINVAL;
+    socket_address_t bound = *endpoint;
+    if (sock->domain == AF_INET6) {
+        int rc = ipv6_bind_addr(&bound.v6);
+        if (rc) return rc;
+    }
     uint64_t flags = spinlock_acquire_irqsave(&sock_lock);
     sockaddr_in_t local = *addr;
     for (unsigned i = 0; i < 16384; i++) {
@@ -202,7 +209,8 @@ int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
                other->protocol != sock->protocol ||
                other->local_addr.sin_port != local.sin_port)) other = other->next;
         if (!other) {
-            sock->local_addr = local;
+            bound.v4.sin_port = local.sin_port;
+            sock->local_endpoint = bound;
             sock->state = SOCK_STATE_BOUND;
             spinlock_release_irqrestore(&sock_lock, flags);
             return 0;
@@ -214,19 +222,26 @@ int sock_bind(socket_t *sock, const sockaddr_in_t *addr) {
 }
 
 static int autobind(socket_t *sock) {
-    sockaddr_in_t local = {.sin_family = sock->domain};
+    socket_address_t local = {.v4.sin_family = sock->domain};
     return sock->state == SOCK_STATE_CREATED ? sock_bind(sock, &local) : 0;
 }
 
 /* ── sock_connect ────────────────────────────────────────────────────────── */
-int sock_connect(socket_t *sock, const sockaddr_in_t *addr) {
-    if (!sock || !addr) return -1;
+int sock_connect(socket_t *sock, const socket_address_t *endpoint) {
+    if (!sock || !endpoint) return -EINVAL;
+    const sockaddr_in_t *addr = &endpoint->v4;
 
     if (sock->protocol == IPPROTO_UDP) {
         int rc = autobind(sock);
         if (rc) return rc;
-        if (sock->domain == AF_INET6) sock->local_addr.sin_addr = 1;
-        memcpy(&sock->remote_addr, addr, sizeof(sockaddr_in_t));
+        socket_address_t local = sock->local_endpoint, peer = *endpoint;
+        if (sock->domain == AF_INET6) {
+            net_dev_t *dev;
+            rc = ipv6_route(&local.v6, &peer.v6, &dev);
+            if (rc) return rc;
+        }
+        sock->local_endpoint = local;
+        sock->remote_endpoint = peer;
         sock->state = SOCK_STATE_CONNECTED;
         return 0;
     }
@@ -280,42 +295,56 @@ int sock_recv(socket_t *sock, void *buf, size_t len, int flags) {
     return -1;
 }
 
-// Only ::1 is routable for AF_INET6. Deliver locally without generating an
-// IPv4 packet and keep IPv4 and IPv6 port spaces completely separate.
-static int udp6_loopback(socket_t *sock, const void *buf, size_t len, uint16_t port) {
-    if (!port) return -EINVAL;
-    if (len > 4096) return -EMSGSIZE;
-    int rc = autobind(sock);
-    if (rc) return rc;
+static bool matches6(const sockaddr_in6_t *bound, const sockaddr_in6_t *endpoint) {
+    return bound->sin6_scope_id == endpoint->sin6_scope_id &&
+           !memcmp(&bound->sin6_addr, &endpoint->sin6_addr, 16);
+}
+
+void sock_udp6_receive(const sockaddr_in6_t *src, const sockaddr_in6_t *dst,
+                       const uint8_t *payload, size_t len) {
+    static const struct in6_addr any = {0};
     uint64_t flags = spinlock_acquire_irqsave(&sock_lock);
-    for (socket_t *dst = active_sockets; dst; dst = dst->next) {
-        if (dst->domain != AF_INET6 || dst->protocol != IPPROTO_UDP ||
-            dst->local_addr.sin_port != port || dst->state == SOCK_STATE_CLOSED)
+    for (socket_t *s = active_sockets; s; s = s->next) {
+        if (s->domain != AF_INET6 || s->protocol != IPPROTO_UDP ||
+            s->local6.sin6_port != dst->sin6_port || s->state == SOCK_STATE_CLOSED)
             continue;
-        if (dst->state == SOCK_STATE_CONNECTED &&
-            dst->remote_addr.sin_port != sock->local_addr.sin_port) continue;
-        if (enqueue_locked(dst, buf, len, 1, __builtin_bswap16(sock->local_addr.sin_port)))
-            waitqueue_wakeup_all(&dst->waiting_threads);
+        if (memcmp(&s->local6.sin6_addr, &any, 16) && !matches6(&s->local6, dst)) continue;
+        if (s->state == SOCK_STATE_CONNECTED &&
+            (s->remote6.sin6_port != src->sin6_port || !matches6(&s->remote6, src))) continue;
+        if (enqueue_locked(s, payload, len, 0, __builtin_bswap16(src->sin6_port))) {
+            unsigned i = s->proto_data.udp_data.count - 1;
+            s->proto_data.udp_data.packets[i].peer6 = *src;
+            waitqueue_wakeup_all(&s->waiting_threads);
+        }
         break;
     }
     spinlock_release_irqrestore(&sock_lock, flags);
-    return (int)len;
 }
 
 /* ── Datagram send with explicit destination (sendto) ─────────────────── */
 int sock_sendto(socket_t *sock, const void *buf, size_t len, int flags,
-                const sockaddr_in_t *dest_addr) {
+                const socket_address_t *endpoint) {
+    const sockaddr_in_t *dest_addr = endpoint ? &endpoint->v4 : NULL;
     if (!sock || !buf || len == 0) return -EINVAL;
     (void)flags;
 
+    if (sock->domain == AF_INET6) {
+        if (!endpoint && sock->state != SOCK_STATE_CONNECTED) return -EDESTADDRREQ;
+        int rc = autobind(sock);
+        if (rc) return rc;
+        sockaddr_in6_t src = sock->local6, dst = endpoint ? endpoint->v6 : sock->remote6;
+        net_dev_t *dev;
+        rc = ipv6_route(&src, &dst, &dev);
+        if (rc) return rc;
+        if (dev) return ipv6_udp_send(dev, &src, &dst, buf, len);
+        if (len > 4096) return -EMSGSIZE;
+        sock_udp6_receive(&src, &dst, buf, len);
+        return (int)len;
+    }
     if (sock->protocol == IPPROTO_UDP) {
         uint32_t dest = dest_addr ? dest_addr->sin_addr : sock->remote_addr.sin_addr;
         uint16_t dport = dest_addr ? dest_addr->sin_port : sock->remote_addr.sin_port;
         if (dest == 0) return -EDESTADDRREQ;
-        if (sock->domain == AF_INET6) {
-            if (dest != 1) return -ENETUNREACH;
-            return udp6_loopback(sock, buf, len, dport);
-        }
         if (!network_devices) return -ENETDOWN;
         if (len > 1472) return -EMSGSIZE;
         int rc = autobind(sock);
@@ -342,7 +371,7 @@ int sock_sendto(socket_t *sock, const void *buf, size_t len, int flags,
 
 /* ── Datagram receive with source (recvfrom) ───────────────────────────── */
 int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
-                  sockaddr_in_t *src_addr, socklen_t *addrlen) {
+                  socket_address_t *src_addr, socklen_t *addrlen) {
     if (!sock || !buf || len == 0) return -EINVAL;
     (void)flags;
 
@@ -355,18 +384,19 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
             if (sock_should_abort()) return -EINTR;
             uint64_t iflags = spinlock_acquire_irqsave(&sock_lock);
             if (sock->proto_data.udp_data.count != 0) {
+                if (src_addr && sock->domain == AF_INET6)
+                    src_addr->v6 = sock->proto_data.udp_data.packets[0].peer6;
                 size_t to_copy = sock_dgram_consume_locked(sock, buf, len);
                 uint32_t src_ip = sock->recv_src_ip;
                 uint16_t src_port = sock->recv_src_port;
                 spinlock_release_irqrestore(&sock_lock, iflags);
 
-                if (src_addr) {
-                    memset(src_addr, 0, sizeof(sockaddr_in_t));
-                    src_addr->sin_family = sock->domain;
-                    src_addr->sin_port   = __builtin_bswap16(src_port);
-                    src_addr->sin_addr   = src_ip;
+                if (src_addr && sock->domain == AF_INET) {
+                    src_addr->v4 = (sockaddr_in_t){.sin_family = AF_INET,
+                        .sin_port = __builtin_bswap16(src_port), .sin_addr = src_ip};
                 }
-                if (addrlen) *addrlen = sizeof(sockaddr_in_t);
+                if (addrlen) *addrlen = sock->domain == AF_INET6 ?
+                                        sizeof(sockaddr_in6_t) : sizeof(sockaddr_in_t);
                 return (int)to_copy;
             }
             spinlock_release_irqrestore(&sock_lock, iflags);

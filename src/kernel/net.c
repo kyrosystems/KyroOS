@@ -1,4 +1,5 @@
 #include "net.h"
+#include "ipv6.h"
 #include "arp.h"
 #include "dhcp.h"
 #include "heap.h"
@@ -13,6 +14,7 @@ void net_init() {
 
 void net_register_device(net_dev_t *dev) {
     if (!dev) return;
+    ipv6_attach(dev);
     dev->next = network_devices;
     network_devices = dev;
 }
@@ -24,6 +26,7 @@ void net_poll(void) {
     net_dev_t *dev = network_devices;
     while (dev) {
         if (dev->receive_packet) dev->receive_packet(dev, NULL, 0);
+        ipv6_poll(dev);
         dev = dev->next;
     }
     arp_poll();

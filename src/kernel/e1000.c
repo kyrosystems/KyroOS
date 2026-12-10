@@ -5,6 +5,7 @@
 #include "kstring.h"
 #include "log.h"
 #include "net.h"
+#include "ipv6.h"
 #include "pci.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -146,6 +147,8 @@ void e1000_poll(net_dev_t *dev, uint8_t *buffer, size_t size) {
 
             if (type == 0x0806) {
                 arp_handle_packet(buf + sizeof(ethernet_header_t), len - sizeof(ethernet_header_t));
+            } else if (type == 0x86dd) {
+                ipv6_receive(dev, buf, len);
             } else if (type == 0x0800) {
                 ip_handle_packet(dev, buf + sizeof(ethernet_header_t), len - sizeof(ethernet_header_t));
             }

@@ -432,26 +432,14 @@ static void sys_socket(struct registers *regs) {
   regs->rax = (uint64_t)-EMFILE; // No free descriptors
 }
 
-// The local IPv6 transport has two endpoint identities, :: and ::1. Reject
-// other addresses before narrowing them to the kernel's local endpoint key.
 static int socket_address_in(socket_t *s, const void *user, size_t size,
-                             bool binding, sockaddr_in_t *addr) {
-  if (s->domain == AF_INET) {
-    if (size < sizeof(*addr)) return -EINVAL;
-    if (copy_from_user(addr,user,sizeof(*addr))) return -EFAULT;
-    return addr->sin_family == AF_INET ? 0 : -EAFNOSUPPORT;
-  }
-  sockaddr_in6_t in;
-  if (size < sizeof(in)) return -EINVAL;
-  if (copy_from_user(&in,user,sizeof(in))) return -EFAULT;
-  if (in.sin6_family != AF_INET6) return -EAFNOSUPPORT;
-  static const uint8_t zero[15] = {0};
-  uint8_t last = in.sin6_addr.s6_addr[15];
-  if (in.sin6_scope_id || memcmp(in.sin6_addr.s6_addr,zero,sizeof(zero)) ||
-      (last != 1 && !(binding && last == 0)))
-    return binding ? -EADDRNOTAVAIL : -ENETUNREACH;
-  if (!binding && !in.sin6_port) return -EINVAL;
-  *addr = (sockaddr_in_t){.sin_family=AF_INET6,.sin_port=in.sin6_port,.sin_addr=last};
+                             bool binding, socket_address_t *addr) {
+  size_t need = s->domain == AF_INET6 ? sizeof(addr->v6) : sizeof(addr->v4);
+  if (size < need) return -EINVAL;
+  memset(addr,0,sizeof(*addr));
+  if (copy_from_user(addr,user,need)) return -EFAULT;
+  if (addr->v4.sin_family != s->domain) return -EAFNOSUPPORT;
+  if (s->domain == AF_INET6 && !binding && !addr->v6.sin6_port) return -EINVAL;
   return 0;
 }
 
@@ -464,19 +452,10 @@ static int socket_address_capacity(socket_t *s, void *user, socklen_t *len,
   return validate_user_write(user,*cap) ? -EFAULT : 0;
 }
 
-static int socket_address_out(const sockaddr_in_t *addr, void *user,
+static int socket_address_out(const socket_address_t *addr, void *user,
                               socklen_t *len, socklen_t cap) {
-  socklen_t size = sizeof(*addr);
-  const void *value = addr;
-  sockaddr_in6_t out = {0};
-  if (addr->sin_family == AF_INET6) {
-    out.sin6_family = AF_INET6;
-    out.sin6_port = addr->sin_port;
-    out.sin6_addr.s6_addr[15] = addr->sin_addr;
-    size = sizeof(out);
-    value = &out;
-  }
-  if (copy_to_user(user,value,cap < size ? cap : size)) return -EFAULT;
+  socklen_t size = addr->v4.sin_family == AF_INET6 ? sizeof(addr->v6) : sizeof(addr->v4);
+  if (copy_to_user(user,addr,cap < size ? cap : size)) return -EFAULT;
   return copy_to_user(len,&size,sizeof(size));
 }
 
@@ -491,7 +470,7 @@ static void sys_connect(struct registers *regs) {
     return;
   }
 
-  sockaddr_in_t kaddr;
+  socket_address_t kaddr;
   socket_t *sock = t->fd_table[fd].data.sock;
   int rc = socket_address_in(sock,addr,regs->rdx,false,&kaddr);
   regs->rax = rc ? rc : sock_connect(sock, &kaddr);
@@ -508,7 +487,7 @@ static void sys_bind(struct registers *regs) {
     return;
   }
 
-  sockaddr_in_t kaddr;
+  socket_address_t kaddr;
   socket_t *sock = t->fd_table[fd].data.sock;
   int rc = socket_address_in(sock,addr,regs->rdx,true,&kaddr);
   regs->rax = rc ? rc : sock_bind(sock, &kaddr);
@@ -1055,7 +1034,7 @@ static void sys_sendto(struct registers *regs) {
   int rc = fd_get_socket(t, fd, &sock);
   if (rc != 0) { regs->rax = (uint64_t)rc; return; }
   if (validate_user_pointer(buf, len) != 0) { regs->rax = -EFAULT; return; }
-  sockaddr_in_t peer;
+  socket_address_t peer;
   if (addr) {
     rc = socket_address_in(sock,addr,addrlen,false,&peer);
     if (rc) { regs->rax = rc; return; }
@@ -1081,7 +1060,7 @@ static void sys_recvfrom(struct registers *regs) {
     regs->rax = rc;
     return;
   }
-  sockaddr_in_t peer = {0};
+  socket_address_t peer = {0};
   int bytes = sock_recvfrom(sock,buf,len,flags,addr ? &peer : NULL,NULL);
   if (bytes >= 0 && addr && (rc = socket_address_out(&peer,addr,addrlen,cap))) {
     regs->rax = rc;
@@ -1627,7 +1606,7 @@ static void sys_getsockname(struct registers *regs) {
   if (rc != 0) { regs->rax = (uint64_t)rc; return; }
   socklen_t cap;
   rc = socket_address_capacity(sock,addr,addrlen,&cap);
-  regs->rax = rc ? rc : socket_address_out(&sock->local_addr,addr,addrlen,cap);
+  regs->rax = rc ? rc : socket_address_out(&sock->local_endpoint,addr,addrlen,cap);
 }
 
 static void sys_fork(struct registers *regs) {
@@ -2247,7 +2226,7 @@ static void sys_socket_query(struct registers *r) {
   } else {
     if (s->state != SOCK_STATE_CONNECTED) { r->rax = -ENOTCONN; return; }
     int rc = socket_address_capacity(s,dst,lenp,&cap);
-    r->rax = rc ? rc : socket_address_out(&s->remote_addr,dst,lenp,cap);
+    r->rax = rc ? rc : socket_address_out(&s->remote_endpoint,dst,lenp,cap);
     return;
   }
   if (copy_from_user(&cap, lenp, sizeof(cap)) || validate_user_write(lenp, sizeof(cap))) {

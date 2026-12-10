@@ -1,10 +1,10 @@
-# IPv4 in QEMU and local IPv6
+# IPv4 and link-local IPv6 in QEMU
 
 Boot with `make run` using E1000 and QEMU user networking. Wait for `DHCP: BOUND!` on serial, then run `ifconfig` in the guest. In the default QEMU network, 10.0.2.2 reaches host services. The guest loopback address is 127.0.0.1. No inbound port forwarding is needed for the [HTTP fixture](testing.md).
 
-`posixcheck` exercises TCP listen, connect, accept and exchange plus UDP loopback. The native ABI currently takes IPv4 addresses in host order (`0x7f000001` for loopback) and ports in network order via `htons`. Each UDP socket holds up to 16 datagrams of up to 4096 bytes. A short receive discards the rest of that datagram.
+`posixcheck` exercises TCP listen, connect, accept and exchange plus UDP loopback. The native ABI currently takes IPv4 addresses in host order (`0x7f000001` for loopback) and ports in network order via `htons`. Each UDP socket holds up to 16 datagrams totaling at most 4096 bytes. A short receive discards the rest of that datagram.
 
-If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. External IPv6, TCP loss recovery and half-close handling remain incomplete. Review [TLS limits](tls_https_status.md) before downloading packages.
+If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. IPv6 routing beyond the local link, TCP loss recovery and half-close handling remain incomplete. The [TLS client](tls_https_status.md) verifies X.509 certificates with ISRG Root X1 and X2 as trust anchors.
 
 ## IPv6 UDP loopback
 
@@ -29,7 +29,46 @@ int bind_local(void) {
 }
 ```
 
-Binding accepts `::` and `::1`. Delivery is local to `::1` within the guest. External destinations return `ENETUNREACH` and TCP over IPv6 returns `EOPNOTSUPP`. The local queue holds up to 16 messages with a combined capacity of 4096 bytes. External connectivity still requires ICMPv6, NDP, routing and an IPv6 interface stack.
+Binding accepts `::`, `::1` or a link-local address assigned to an interface. The wildcard `::` accepts both loopback and link-local traffic. The loopback path works without a NIC. Unsupported destinations return `ENETUNREACH` and TCP over IPv6 returns `EOPNOTSUPP`.
+
+## IPv6 on an Ethernet link
+
+The [kernel](../src/kernel/ipv6.c) builds a modified EUI-64 address from the NIC MAC. For example, `52:54:00:12:34:56` produces `fe80::5054:ff:fe12:3456`. At startup it sends a Neighbor Solicitation from `::` and waits one second for a duplicate. Wait for `IPv6: link-local ready on scope 1` in the serial log. A duplicate disables that address. Give each guest a distinct MAC before rebooting.
+
+Use the scope number in `sin6_scope_id`. Physical interfaces are numbered from 1 in registration order. A zero scope works if only one usable interface matches. This example contacts a peer on the same Ethernet network. The peer must listen on UDP port 4242.
+
+```c
+#include <arpa/inet.h>
+
+int send_link_local(void) {
+    struct sockaddr_in6 peer = {
+        .sin6_family = AF_INET6,
+        .sin6_port = htons(4242),
+        .sin6_scope_id = 1
+    };
+    if (inet_pton(AF_INET6, "fe80::2", &peer.sin6_addr) != 1) return -1;
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int sent = sendto(fd, "kyro6", 5, 0, &peer, sizeof(peer));
+    close(fd);
+    return sent;
+}
+```
+
+With a 1500-byte MTU, the UDP payload limit is 1452 bytes. Larger messages return `EMSGSIZE`. Each interface caches eight neighbors for 30 seconds. During resolution, one pending datagram per peer is allowed. A second send to that peer returns `EAGAIN` and a full cache returns `ENOBUFS`. A successful send means the kernel accepted the datagram. After three unanswered probes the kernel drops it.
+
+The guest answers unicast ICMPv6 Echo Requests and handles Neighbor Solicitations and Advertisements. It validates checksums, NDP hop limits and link-layer options. NDP does not authenticate peers. Global addresses, router advertisements, SLAAC prefixes, DHCPv6, forwarding, extension headers, fragmentation, TCP and AAAA lookups remain unsupported for IPv6.
+
+### Isolated Ethernet test
+
+On a Unix host with QEMU and a built ISO, run both commands from the repository root. Add `--iso path/to/image.iso` to select a specific image.
+
+```sh
+python3 tests/test_ipv6.py
+python3 tests/test_ipv6.py --nic virtio
+```
+
+The [test](../tests/test_ipv6.py) connects QEMU to a Python peer with a private socket pair. It requires no TAP device, root privileges or Internet access. The first boot checks duplicate detection, rejects malformed NDP messages, sends bursts of echo requests and runs `net6check` and `net6check wire`. The latter expects the fixture peer at `fe80::2%1`. A second boot injects a conflicting address before activation. The VirtIO test uses the transitional PCI device with legacy I/O enabled.
 
 `inet_pton` and `inet_ntop` use network-order bytes. The new `sockaddr_in6` accepts them directly. To integrate with the existing IPv4 ABI use `ntohl` on `in_addr.s_addr` before assigning `sin_addr`. Use `htonl` for the reverse conversion. Run `python3 tests/test_inet.py` to compare against Python socket conversions and verify malformed-input rejection.
 

@@ -68,6 +68,11 @@ typedef struct sockaddr_in6 {
     uint32_t sin6_scope_id;
 } sockaddr_in6_t;
 
+typedef union {
+    sockaddr_in_t v4;
+    sockaddr_in6_t v6;
+} socket_address_t;
+
 #include "tcp.h" // For tcp_tcb_t
 
 #include "waitqueue.h"
@@ -80,9 +85,9 @@ typedef struct socket {
     socket_state_t state;
 
     // Local address/port
-    sockaddr_in_t local_addr;
+    union { sockaddr_in_t local_addr; sockaddr_in6_t local6; socket_address_t local_endpoint; };
     // Remote address/port (for connected sockets)
-    sockaddr_in_t remote_addr;
+    union { sockaddr_in_t remote_addr; sockaddr_in6_t remote6; socket_address_t remote_endpoint; };
 
     net_dev_t* net_dev; // Associated network device
 
@@ -92,7 +97,7 @@ typedef struct socket {
             uint8_t* recv_buffer;
             size_t recv_buffer_size;
             volatile size_t recv_data_len; // Amount of data currently in buffer
-            struct { uint32_t ip; uint16_t port, size; } packets[16];
+            struct { uint32_t ip; uint16_t port, size; sockaddr_in6_t peer6; } packets[16];
             volatile unsigned count;
         } udp_data;
         tcp_tcb_t* tcp_tcb; // For TCP sockets
@@ -113,7 +118,7 @@ typedef struct socket {
     uint64_t rx_dropped_ctr;  // datagrams dropped (buffer overflow)
 
     // Functions for protocol-specific operations
-    int (*sock_connect)(struct socket* sock, const sockaddr_in_t* addr);
+    int (*sock_connect)(struct socket* sock, const socket_address_t* addr);
     int (*sock_send)(struct socket* sock, const void* buf, size_t len, int flags);
     int (*sock_recv)(struct socket* sock, void* buf, size_t len, int flags);
     void (*sock_close)(struct socket* sock);
@@ -129,21 +134,23 @@ extern socket_t* active_sockets;
 
 // Functions for socket management (kernel-side)
 socket_t* sock_create(int domain, int type, int protocol);
-int sock_bind(socket_t* sock, const sockaddr_in_t* addr);
+int sock_bind(socket_t* sock, const socket_address_t* addr);
 int sock_listen(socket_t* sock, int backlog);
 socket_t* sock_accept(socket_t* sock, sockaddr_in_t* addr);
-int sock_connect(socket_t* sock, const sockaddr_in_t* addr);
+int sock_connect(socket_t* sock, const socket_address_t* addr);
 int sock_send(socket_t* sock, const void* buf, size_t len, int flags);
 int sock_recv(socket_t* sock, void* buf, size_t len, int flags);
 int sock_close(socket_t* sock);
 int sock_sendto(socket_t* sock, const void* buf, size_t len, int flags,
-                const sockaddr_in_t* dest_addr);
+                const socket_address_t* dest_addr);
 int sock_recvfrom(socket_t* sock, void* buf, size_t len, int flags,
-                  sockaddr_in_t* src_addr, socklen_t* addrlen);
+                  socket_address_t* src_addr, socklen_t* addrlen);
 int sock_shutdown(socket_t* sock, int how);
 int sock_getsockname(socket_t* sock, sockaddr_in_t* addr, socklen_t* addrlen);
 int sock_setsockopt(socket_t* sock, int level, int optname,
                     const void* optval, socklen_t optlen);
+void sock_udp6_receive(const sockaddr_in6_t *src, const sockaddr_in6_t *dst,
+                       const uint8_t *payload, size_t len);
 void sock_raw_icmp_receive(net_dev_t *net_dev, const ipv4_header_t *ip_hdr,
                            const uint8_t *data, size_t len);
 void sock_handle_incoming_packet(net_dev_t *net_dev, const ipv4_header_t *ip_hdr, const uint8_t *payload, size_t payload_size, uint8_t protocol);

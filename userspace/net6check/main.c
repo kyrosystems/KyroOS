@@ -5,7 +5,36 @@
     printf("NET6CHECK: FAIL line %d errno=%d\n", __LINE__, errno); return 1; \
 } } while (0)
 
-int main(void) {
+// Exercise the real network card against the isolated tests/test_ipv6.py peer.
+static int wire(void) {
+    struct sockaddr_in6 host = {.sin6_family=AF_INET6, .sin6_scope_id=1,
+                                .sin6_port=htons(4242)};
+    CHECK(inet_pton(AF_INET6,"fe80::2",&host.sin6_addr)==1);
+    int fd = socket(AF_INET6,SOCK_DGRAM,0);
+    CHECK(fd>=0);
+    struct sockaddr_in6 peer=host, local={0};
+    peer.sin6_scope_id=999;
+    CHECK(connect(fd,&peer,sizeof(peer))<0 && errno==ENETUNREACH);
+    CHECK(!connect(fd,&host,sizeof(host)));
+    socklen_t len=sizeof(peer);
+    CHECK(!getpeername(fd,&peer,&len) && len==sizeof(host) && !memcmp(&peer,&host,len));
+    CHECK(!getsockname(fd,&local,&len) && local.sin6_port && local.sin6_scope_id==1 &&
+          local.sin6_addr.s6_addr[0]==0xfe && local.sin6_addr.s6_addr[1]==0x80);
+    char payload[1453]={0};
+    CHECK(send(fd,payload,sizeof(payload),0)<0 && errno==EMSGSIZE);
+    CHECK(send(fd,"kyro6",5,0)==5);
+    struct pollfd pfd={fd,POLLIN,0};
+    CHECK(poll(&pfd,1,5000)==1 && (pfd.revents & POLLIN));
+    CHECK(recvfrom(fd,payload,sizeof(payload),0,&peer,&len)==5 && !memcmp(payload,"pong6",5));
+    CHECK(len==sizeof(host) && !memcmp(&peer,&host,len));
+    CHECK(send(fd,"ack6",4,0)==4);
+    close(fd);
+    print("NET6CHECK: PASS link-local UDP through Ethernet\n");
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"wire")) return wire();
     char text[INET6_ADDRSTRLEN], payload[10];
     struct in6_addr binary = IN6ADDR_ANY_INIT;
     CHECK(inet_pton(AF_INET6, "2001:0DB8:0:0:0:0:1:2", &binary) == 1);
