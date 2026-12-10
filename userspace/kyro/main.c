@@ -69,8 +69,6 @@ static void expand_vars(const char *input, char *output, size_t max_len) {
     output[out_idx] = '\0';
 }
 
-static int execute_line(char *line);
-
 // Parse and execute a single statement/command
 static int execute_statement(char *stmt) {
     while (*stmt == ' ' || *stmt == '\t') stmt++;

@@ -12,10 +12,10 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 | Directory-relative operations | `openat`, `fstatat`, `mkdirat`, `unlinkat`, `renameat`, `faccessat`, `fchmodat`, `fchownat` | KyroFS supports regular-file rename. No directory rename, link, symlink, timestamp or execution variants. |
 | Streams | `getline`, `getdelim`, `fileno`, `popen`, `pclose`, `system` | Native shell syntax and selected stream modes. Full stdio and signal semantics remain open. |
 | Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, simplified device readiness, select via poll without urgent data, no signal-aware pselect or ppoll. |
-| Time | `clock_gettime`, `clock_getres`, `nanosleep` | Monotonic time uses 100 Hz ticks. UTC realtime uses the RTC with second resolution. No high-resolution timers. |
+| Time | `clock_gettime`, `clock_getres`, `nanosleep`, `time`, `gmtime_r`, `gmtime` | Monotonic time uses 100 Hz ticks. UTC realtime uses the RTC with second resolution. No high-resolution timers. |
 | Memory | `brk`, `mmap`, `munmap`, `mprotect` | Anonymous private mappings in a bounded arena. No general shared or file-backed mappings. |
 | Signals | `kill`, `sigaction`, `sigprocmask` | Incomplete delivery, masking and restart semantics. |
-| Sockets | IPv4 TCP/UDP, IPv6 UDP loopback, `inet_pton`, `inet_ntop`, `getpeername`, `getsockname`, selected `getsockopt` options | No external IPv6 or IPv6 TCP, incomplete retransmission, shutdown and nonblocking semantics. |
+| Sockets | IPv4 TCP/UDP, IPv6 UDP loopback and scoped Ethernet link-local, `inet_pton`, `inet_ntop`, `getpeername`, `getsockname`, selected `getsockopt` options | No routed IPv6 or IPv6 TCP, incomplete retransmission, shutdown and nonblocking semantics. |
 | Identity | UID and GID operations, file ownership and mode checks | Simplified credential transitions, no full supplementary-group and set-ID model. |
 | Additional libraries | Small native libc | Full pthreads, real-time IPC, locales, terminal job control, asynchronous I/O and many libc functions still require implementation and tests. |
 

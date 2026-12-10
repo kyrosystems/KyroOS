@@ -2,7 +2,7 @@
 
 [Русский справочник](../docs_ru/README.md) · [English handbook](../docs_en/README.md) · [Исходники и сборка](../README.md) · [KPM stable](https://github.com/kyrosystems/kpm-stable)
 
-KyroOS — экспериментальная x86-64 ОС с ядром на C, загрузчиком Limine и текстовым входом. Документация описывает ветку **dev**, сборку 1853. Для первого опыта выбери QEMU без физических дисков. Содержимое live-корня хранится в ОЗУ. Для сохранения файлов и пакетов между запусками установи KyroFS v3 на отдельный виртуальный IDE-диск.
+KyroOS — экспериментальная x86-64 ОС с ядром на C, загрузчиком Limine и текстовым входом. Документация описывает ветку **dev**, сборку 1856. Для первого опыта выбери QEMU без физических дисков. Содержимое live-корня хранится в ОЗУ. Для сохранения файлов и пакетов между запусками установи KyroFS v3 на отдельный виртуальный IDE-диск.
 
 ## С чего начать
 
@@ -19,10 +19,10 @@ KyroOS — экспериментальная x86-64 ОС с ядром на C, 
 
 ## English quick links
 
-The handbook follows the **dev** branch, build 1853. Start with a disposable x86-64 VM. The live root is volatile. A fresh KyroFS v3 installation on a virtual IDE disk preserves files and packages.
+The handbook follows the **dev** branch, build 1856. Start with a disposable x86-64 VM. The live root is volatile. A fresh KyroFS v3 installation on a virtual IDE disk preserves files and packages.
 
 - [First session](../docs_en/first_session.md), [building the ISO](../docs_en/build.md) and [disk installation](../docs_en/installer.md)
-- [Shell](../docs_en/shell.md), [files](../docs_en/filesystem.md), [IPv4 and local IPv6](../docs_en/networking.md) and [TLS trust](../docs_en/tls_https_status.md)
+- [Shell](../docs_en/shell.md), [files](../docs_en/filesystem.md), [IPv4 and link-local IPv6](../docs_en/networking.md) and [TLS trust](../docs_en/tls_https_status.md)
 - [KPM commands](../docs_en/kpm.md) and [stable registry publishing](../docs_en/registry.md)
 - [Application ports](../docs_en/porting_applications.md), [language examples](../docs_en/languages.md) and [toolchains](../docs_en/toolchains.md)
 - [KyroVK presentation](../docs_en/graphics.md), [graphics clients](../docs_en/graphics_applications.md) and [native kernel modules](../docs_en/lkm.md)
@@ -30,8 +30,10 @@ The handbook follows the **dev** branch, build 1853. Start with a disposable x86
 
 ## Проверено в QEMU · Tested in QEMU
 
-Сборка 1853 прошла загрузку с диска через BIOS и UEFI, 10 самопроверок ядра и 88 проверок posixcheck. Проверены восстановление KyroFS после повреждения последней копии, установка из kpm-stable до первого обновления, локальный UDP по IPv6 и шесть приложений через Vulkan хоста. Полная совместимость POSIX, GNU Bash, внешний IPv6, нативные драйверы GPU и проверка сертификатов TLS остаются в [плане](../TODO.md).
+В сборках 1854–1856 проверены установка и холодная загрузка через BIOS и UEFI, восстановление KyroFS, 10 самопроверок ядра и 97 проверок posixcheck под root. Под обычным пользователем выполняется ещё одна проверка доступа. В реестре ABI 101 номер. Число номеров не измеряет соответствие POSIX.
 
-Build 1853 passed BIOS and UEFI disk boots, 10 kernel checks and 88 posixcheck assertions. Other tests cover checkpoint recovery, the preinstalled registry, local IPv6 UDP and six applications on host Vulkan. See [current limits](../docs_en/limitations.md) before using the system.
+Добавлены функции оболочки, восемь вызовов `*at`, проверка сервера TLS с корнями ISRG X1/X2 и замена сетевого каталога KPM одной операцией. В изолированной сети проверены IPv6 link-local, ICMPv6 и UDP на E1000 и VirtIO Net. Ограничения описаны в [плане](../TODO.md).
+
+Builds 1854–1856 passed BIOS and UEFI disk boots, checkpoint recovery and 10 kernel checks. The POSIX regression program runs 97 checks as root and one additional access check as an ordinary user. New features include eight directory-relative calls, shell functions, authenticated TLS with ISRG X1/X2, atomic KPM catalog replacement and IPv6 link-local UDP on E1000 and VirtIO Net. See [current limits](../docs_en/limitations.md).
 
 ![KyroOS gears, QEMU 1280×800](../docs_assets/gears.png)

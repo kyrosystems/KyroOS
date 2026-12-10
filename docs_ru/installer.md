@@ -10,7 +10,7 @@
 4. Дождись `installed successfully!` и выполни `poweroff`. Для следующих запусков убери из команды `-cdrom "$ISO" -boot d`. Войди как `kyro` с заданным паролем.
 
 ```sh
-ISO=KyroOS-26.11.14-1853.iso
+ISO=KyroOS-26.11.14-1856.iso
 test ! -e kyro-test.raw && qemu-img create -f raw kyro-test.raw 128M
 # Продолжай только после успешного создания нового файла.
 qemu-system-x86_64 -machine pc -m 512M -serial stdio \

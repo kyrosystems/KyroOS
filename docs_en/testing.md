@@ -23,7 +23,7 @@ Network mode checks duplicate-ID rejection before publication, a two-entry impor
 | `python3 tests/console_smoke.py --ports` | Compile, install and run C, C++, Rust and NASM | Host compilers, NASM and serial PORT markers |
 | `python3 tests/console_smoke.py --installer` | Fresh temporary disk, installation and boot with no ISO | Check install then cold logs |
 | `python3 tests/console_smoke.py --bench` | Render 24 gears frames | Resolution, ISO number and fps_x100 |
-| `python3 tests/test_tls.py` | Local OpenSSL and malformed records | TLS 1.3 support and openssl |
+| `python3 tests/test_tls.py` | Local OpenSSL and malformed records | Python ssl and cryptography, C compiler |
 | `python3 tests/console_smoke.py --stable` | Download the public GitHub index and sample | DHCP, DNS, catalog pin and file digest |
 
 Normal runs check Mesa GLU projection and compare gears and vkcube frames outside timing overlays. Do not run two tests with the same artifact directory concurrently. Select a specific ISO with `--iso`. Report the build ID, arguments and events preceding the first exception. Redact secrets before sharing logs.
@@ -41,3 +41,16 @@ Normal runs check Mesa GLU projection and compare gears and vkcube frames outsid
 | `python3 tests/console_smoke.py --network --gpu --kvm` | Local HTTP, KPM dependencies, rollback, gunzip and six accelerated apps |
 
 Omit `--kvm` for software emulation. The `--gpu` option requires [host Vulkan support](graphics.md). The separate `--stable` scenario contacts GitHub, installs before the first update and checks catalog refresh.
+
+## Additional checks
+
+| Command | Coverage |
+|---|---|
+| `python3 tests/test_utc.py` | 4,104 UTC dates, overflow, the 2038 boundary and pre-epoch values |
+| `python3 tests/console_smoke.py --tls-clock --kvm` | GitHub with a guest clock set before certificate validity |
+| `python3 tests/test_ipv6.py` | E1000, neighbor discovery, address conflict, 320 echo requests and UDP |
+| `python3 tests/test_ipv6.py --nic virtio` | The same checks on VirtIO Net with descriptor reuse |
+| `python3 tests/test_installer_preflight.py --kvm` | Temporary disks, four rejections without modifying data, FAT aliases and custom login |
+| `python3 tests/test_kpm_snapshot.py` | Failed publication, source-specific withdrawal, corruption and capacity checks |
+
+Under an ordinary user, `posixcheck` includes an extra check for denied search through `..` after a mode change. Compare counts for matching UIDs.

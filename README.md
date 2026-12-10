@@ -6,6 +6,13 @@ KyroOS is an experimental x86-64 operating system with a freestanding C kernel, 
 
 [GitHub Wiki](https://github.com/kyrosystems/KyroOS/wiki) · [Первый запуск](docs_ru/first_session.md) · [First session](docs_en/first_session.md) · [Porting software](docs_en/porting_applications.md) · [Stable registry](https://github.com/kyrosystems/kpm-stable) · [TODO](TODO.md)
 
+## Carbon build 1856
+
+- [Installation](docs_en/installer.md) checks FAT capacity and names before disk writes. Use `--user NAME` to choose the first ordinary account.
+- [POSIX coverage](abi/posix_matrix.md) includes eight directory-relative operations and UTC conversion. The [shell](docs_en/shell.md) supports functions, positional arguments and `return`.
+- [Networking](docs_en/networking.md) covers IPv4 and link-local IPv6 UDP. [HTTPS](docs_en/tls_https_status.md) verifies X.509 and TLS 1.3 signatures with a limited trust store. The default roots are ISRG X1 and X2.
+- [KPM](docs_en/kpm.md) replaces the network catalog in one rename. Refreshing a source retires its omitted IDs without removing installed software.
+
 ## Build and boot
 
 Use GNU Make, GCC for x86-64, GNU ld, NASM, Python 3, xorriso and QEMU with SDL. The repository includes Limine. Run these commands from the repository root.
