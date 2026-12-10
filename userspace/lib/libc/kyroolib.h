@@ -666,6 +666,20 @@ static inline int waitpid(int32_t pid, int *status, int options) {
   return (int)_sys(SYS_WAITPID, pid, (long)status, options, 0, 0, 0);
 }
 
+#define FD_SETSIZE 16
+typedef struct { uint32_t bits; } fd_set;
+#define FD_ZERO(set) ((set)->bits=0u)
+#define FD_SET(fd,set) ((set)->bits |= (1u<<(fd)))
+#define FD_CLR(fd,set) ((set)->bits &= ~(1u<<(fd)))
+#define FD_ISSET(fd,set) (((set)->bits & (1u<<(fd))) != 0)
+int select(int nfds, fd_set *rd, fd_set *wr, fd_set *except, struct timeval *timeout);
+int setenv(const char *key,const char *value,int replace);
+int unsetenv(const char *key);
+int execv(const char *file,char *const argv[]);
+int execvp(const char *file,char *const argv[]);
+int execl(const char *file,const char *first,...);
+int execlp(const char *file,const char *first,...);
+int execle(const char *file,const char *first,...);
 extern char **environ;
 char *getenv(const char *name);
 static inline int execve(const char *path, char *const argv[], char *const envp[]) {

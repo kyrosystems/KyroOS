@@ -31,3 +31,20 @@ for item in skip "loop ok"; do
     fi
 done
 ```
+
+## Повторение и ветвление
+
+Запусти `bash /etc/flowcheck.sh`. Ожидается `FLOW-CHECK-OK`. В этом [примере](../etc/flowcheck.sh) цикл `while` идёт, пока проверка успешна. `until` повторяет тело, пока условие ложно. Ветка `elif` вычисляется, только если предыдущие не выбраны. `export state` передаёт переменную дочерней оболочке. В каждом цикле меняй переменную условия, иначе повторение не закончится. Перенеси заголовок и закрывающее слово на разные строки.
+
+```sh
+state=first
+while [ "$state" != done ]; do
+    if [ "$state" = first ]; then
+        state=second
+    elif [ "$state" = second ]; then
+        state=done
+    fi
+done
+export state
+sh -c 'echo "$state"'
+```

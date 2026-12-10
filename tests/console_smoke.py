@@ -148,6 +148,8 @@ def run(args, disk=None, phase='live'):
         wait_log('SCRIPT: Kyro OS / demo / 1', 5)
         wait_log('SCRIPT: literal $1', 5)
         wait_log('SCRIPT: loop ok', 5)
+        enter('bash /etc/flowcheck.sh')
+        wait_log('FLOW-CHECK-OK', 8)
         enter('kpm search demo')
         wait_log('kyro-demo 1.0.0 [bin]', 5)
         enter('kpm install kyro-demo')

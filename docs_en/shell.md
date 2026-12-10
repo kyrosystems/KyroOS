@@ -31,3 +31,20 @@ for item in skip "loop ok"; do
     fi
 done
 ```
+
+## Repetition and branches
+
+Run `bash /etc/flowcheck.sh` and expect `FLOW-CHECK-OK`. The [fixture](../etc/flowcheck.sh) runs `while` as long as a command succeeds and `until` while it fails. An `elif` condition runs only if previous branches did not match. `export state` passes the current value to a child shell. Update the loop condition inside the body to avoid infinite repetition. Put terminators on separate lines.
+
+```sh
+state=first
+while [ "$state" != done ]; do
+    if [ "$state" = first ]; then
+        state=second
+    elif [ "$state" = second ]; then
+        state=done
+    fi
+done
+export state
+sh -c 'echo "$state"'
+```

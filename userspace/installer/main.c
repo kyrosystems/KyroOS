@@ -1039,7 +1039,9 @@ int main(int argc, char *argv[]) {
     if (installed_count < 1 || copy_directory("/lib/modules",&g_dir_modules,".ko") < 0 ||
         copy_directory("/etc/kpm",&g_dir_kpm,".kpm") < 0 ||
         install_file_to_fat("/etc/shellcheck.sh",&g_dir_etc,"shellcheck.sh") ||
-        add_module("/etc/shellcheck.sh")) goto install_failed;
+        add_module("/etc/shellcheck.sh") ||
+        install_file_to_fat("/etc/flowcheck.sh",&g_dir_etc,"flowcheck.sh") ||
+        add_module("/etc/flowcheck.sh")) goto install_failed;
     printf("      Installed %d system binaries to /bin.\n", installed_count);
     print_flush();
 

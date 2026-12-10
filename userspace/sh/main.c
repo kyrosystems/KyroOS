@@ -657,7 +657,15 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
     } else if (argc == 1 && strchr(argv[0], '=')) {
         ret = assign(argv[0],false);
     } else if (!strcmp(argv[0],"export")) {
-        for (int i = 1; i < argc; i++) if (assign(argv[i],true)) ret = 2;
+        for (int i = 1; i < argc; i++) {
+            if (strchr(argv[i],'=')) {
+                if (assign(argv[i],true)) ret = 2;
+            } else {
+                char pair[MAX_LINE];
+                int n = snprintf(pair,sizeof(pair),"%s=%s",argv[i],lookup(argv[i]));
+                if (n<0 || n >= (int)sizeof(pair) || assign(pair,true)) ret = 2;
+            }
+        }
     } else if (!strcmp(argv[0],"unset")) {
         for (int i = 1; i < argc; i++)
             for (int j = 0; j < nvars; j++)
@@ -840,10 +848,16 @@ static int run_command_line(char *line) {
 // Compound script commands keep a bounded stack. Loop bodies are reread from
 // the file so that each iteration expands variables with their current values.
 typedef struct {
-    bool parent, active, loop, has_else, matched;
+    bool parent, active, loop, has_else, matched, conditional, until;
     int offset, index, count;
     char words[MAX_LINE], *argv[MAX_ARGS];
 } script_frame_t;
+
+static bool loop_test(const script_frame_t *f) {
+    char condition[MAX_LINE];
+    strcpy(condition,f->words);
+    return (run_command_line(condition) == 0) != f->until;
+}
 
 static int loop_value(script_frame_t *f) {
     char pair[MAX_LINE];
@@ -891,19 +905,29 @@ static int run_file(const char *path) {
         if (!*s || *s == '#') continue;
         script_frame_t *f = depth ? &stack[depth-1] : NULL;
         bool active = !f || f->active;
-        if (keyword(s,"if") || keyword(s,"for")) {
+        if (keyword(s,"if") || keyword(s,"for") || keyword(s,"while") || keyword(s,"until")) {
             if (depth == 8) goto syntax;
             f = &stack[depth++];
             memset(f,0,sizeof(*f));
             f->parent = active;
-            f->loop = *s == 'f';
+            f->conditional = *s == 'w' || *s == 'u';
+            f->until = *s == 'u';
+            f->loop = f->conditional || *s == 'f';
             char *end = operator_at(s,true);
             if (!end || *end != ';') goto syntax;
             *end++ = 0;
             while (*end == ' ' || *end == '\t') end++;
             if (strcmp(end,f->loop ? "do" : "then")) goto syntax;
             if (!active) continue;
-            if (f->loop) {
+            if (f->conditional) {
+                s += 5;
+                while (*s == ' ' || *s == '\t') s++;
+                if (!*s) goto syntax;
+                strcpy(f->words,s);
+                f->offset = offset;
+                f->active = loop_test(f);
+                if (!f->active) rc = last_status = 0;
+            } else if (f->loop) {
                 char *in, *out;
                 int append;
                 f->count = parse_args(s+3,f->argv,&in,&out,&append,f->words);
@@ -920,6 +944,17 @@ static int run_file(const char *path) {
                 f->active = f->matched = run_command_line(s) == 0;
                 rc = 0;
             }
+        } else if (keyword(s,"elif")) {
+            if (!f || f->loop || f->has_else) goto syntax;
+            char *end = operator_at(s,true);
+            if (!end || *end != ';') goto syntax;
+            *end++ = 0;
+            while (*end == ' ' || *end == '\t') end++;
+            s += 4;
+            while (*s == ' ' || *s == '\t') s++;
+            if (!*s || strcmp(end,"then")) goto syntax;
+            f->active = f->parent && !f->matched && run_command_line(s)==0;
+            if (f->active) f->matched = true;
         } else if (!strcmp(s,"else")) {
             if (!f || f->loop || f->has_else) goto syntax;
             f->has_else = true;
@@ -930,13 +965,14 @@ static int run_file(const char *path) {
             depth--;
         } else if (!strcmp(s,"done")) {
             if (!f || !f->loop) goto syntax;
-            if (active && ++f->index < f->count) {
-                if (loop_value(f) || lseek(fd,f->offset,SEEK_SET) < 0) goto syntax;
+            bool again = active && (f->conditional ? loop_test(f) : ++f->index < f->count);
+            if (f->parent) last_status = rc;
+            if (again) {
+                if ((!f->conditional && loop_value(f)) || lseek(fd,f->offset,SEEK_SET) < 0) goto syntax;
                 offset = f->offset;
                 pos = n = 0;
             } else depth--;
-        } else if (keyword(s,"while") || keyword(s,"until") || keyword(s,"case") ||
-                   keyword(s,"elif") || keyword(s,"then") || keyword(s,"do") ||
+        } else if (keyword(s,"case") || keyword(s,"then") || keyword(s,"do") ||
                    keyword(s,"else") || keyword(s,"fi") || keyword(s,"done")) {
             goto syntax;
         } else if (active) rc = run_command_line(s);

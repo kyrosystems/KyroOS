@@ -5,11 +5,11 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 | Area | Available paths | Important limits or missing work |
 |---|---|---|
 | Process creation | `fork` with copy on write, `execve`, `waitpid`, `getpid`, `getppid` | No complete job control, process groups or stopped-child reports. Native spawn remains separate. |
-| Arguments | `argv`, `environ`, `getenv`, interpreter scripts | Up to 31 arguments and 32 environment entries. No dynamic linker. |
+| Arguments | `argv`, `environ`, `getenv`, `setenv`, `unsetenv`, `execv`, `execvp`, `execl`, `execlp`, `execle`, interpreter scripts | Up to 31 arguments and 32 environment entries. No dynamic linker. |
 | Descriptors | `open`, `close`, `dup`, `dup2`, `fcntl`, close on exec | Only duplication, descriptor flags and reading file flags in fcntl. No record locks. |
 | I/O | `read`, `write`, `lseek`, `pread`, `pwrite`, `readv`, `writev` | Positioned and vector paths target regular files. Up to 16 vectors and 1 MiB per vector call. |
 | Namespace | `stat`, `fstat`, `access`, chmod/chown families, `rename`, `truncate`, `ftruncate`, `unlink` | Rename and resize target regular files on RAM KyroFS. No general *at family or complete hard-link and symlink semantics. |
-| Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, simplified device readiness, no full select/pselect or signal-aware ppoll. |
+| Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, simplified device readiness, select via poll without urgent data, no signal-aware pselect or ppoll. |
 | Time | `clock_gettime`, `clock_getres`, `nanosleep` | Monotonic time uses 100 Hz ticks. UTC realtime uses the RTC with second resolution. No high-resolution timers. |
 | Memory | `brk`, `mmap`, `munmap`, `mprotect` | Anonymous private mappings in a bounded arena. No general shared or file-backed mappings. |
 | Signals | `kill`, `sigaction`, `sigprocmask` | Incomplete delivery, masking and restart semantics. |

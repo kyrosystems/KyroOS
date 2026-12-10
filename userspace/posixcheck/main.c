@@ -154,11 +154,19 @@ int main(int argc, char **argv) {
         check(write(writer, "p", 1) == 1, "duplicated pipe stays open");
         struct pollfd pf = {ends[0], POLLIN, 0};
         check(poll(&pf,1,0) == 1 && pf.revents == POLLIN, "pipe ready");
+        fd_set reads;
+        FD_ZERO(&reads);
+        FD_SET(ends[0],&reads);
+        struct timeval instant = {0,0};
+        check(select(ends[0]+1,&reads,NULL,NULL,&instant)==1 && FD_ISSET(ends[0],&reads), "select readable pipe");
         close(writer);
         check(poll(&pf,1,0) == 1 && (pf.revents & POLLHUP), "pipe hangup");
         check(read(ends[0], &c, 1) == 1 && c == 'p', "pipe buffered data");
         check(read(ends[0], &c, 1) == 0, "pipe EOF after last writer");
         close(ends[0]);
+        check(select(ends[0]+1,&reads,NULL,NULL,&instant)==-1 && errno==EBADF,"select closed fd");
+        instant.tv_usec = 1000000;
+        check(select(0,NULL,NULL,NULL,&instant)==-1 && errno==EINVAL,"select bad timeout");
     } else check(false, "create pipe");
     int status = 0;
     int parent = getpid();
@@ -172,6 +180,19 @@ int main(int argc, char **argv) {
         exit(25);
     }
     check(clone > 0 && waitpid(clone,&status,0) == clone && WEXITSTATUS(status) == 23, "fork, execve preserves pid, env and wait");
+    check(!setenv("EXEC_TEST","ok",1) && !setenv("EXEC_TEST","bad",0) &&
+          !strcmp(getenv("EXEC_TEST"),"ok"), "setenv no overwrite");
+    clone = fork();
+    if (!clone) {
+        char me[24];
+        snprintf(me,sizeof(me),"%u",getpid());
+        setenv("PATH","/missing:/bin",1);
+        execlp("posixcheck","posixcheck",me,(char *)NULL);
+        exit(26);
+    }
+    check(clone > 0 && waitpid(clone,&status,0)==clone && WEXITSTATUS(status)==23,"execlp PATH and environment");
+    check(!unsetenv("EXEC_TEST") && !getenv("EXEC_TEST") && !unsetenv("EXEC_TEST"),"unsetenv");
+    check(setenv("bad=key","value",1)<0 && errno==EINVAL,"setenv invalid name");
     char *args[] = {"/bin/false", NULL};
     int child = kyro_spawn(args[0], args, NULL);
     check(child >= 0, "spawn child");
