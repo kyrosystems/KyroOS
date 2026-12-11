@@ -35,7 +35,29 @@ static int wire(const char *remote) {
     return 0;
 }
 
+// One-shot peer for the three-guest routed exchange. Bind a concrete global
+// address so replies use the address the client connected to.
+static int server(const char *address) {
+    struct sockaddr_in6 local={.sin6_family=AF_INET6,.sin6_port=htons(4242)}, peer={0};
+    CHECK(inet_pton(AF_INET6,address,&local.sin6_addr)==1);
+    int fd=socket(AF_INET6,SOCK_DGRAM,0);
+    CHECK(fd>=0 && !bind(fd,&local,sizeof(local)));
+    struct pollfd pollfd={fd,POLLIN,0};
+    char buf[16];
+    socklen_t len=sizeof(peer);
+    print("NET6CHECK: routed UDP listener ready\n");
+    CHECK(poll(&pollfd,1,30000)==1);
+    CHECK(recvfrom(fd,buf,sizeof(buf),0,&peer,&len)==5 && !memcmp(buf,"kyro6",5));
+    CHECK(!connect(fd,&peer,len));
+    CHECK(send(fd,"pong6",5,0)==5);
+    CHECK(poll(&pollfd,1,5000)==1 && recv(fd,buf,sizeof(buf),0)==4 && !memcmp(buf,"ack6",4));
+    close(fd);
+    print("NET6CHECK: PASS routed UDP reply acknowledged\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc==3 && !strcmp(argv[1],"serve")) return server(argv[2]);
     if (argc==2 && !strcmp(argv[1],"wire")) return wire(NULL);
     if (argc==3 && !strcmp(argv[1],"route")) return wire(argv[2]);
     char text[INET6_ADDRSTRLEN], payload[10];
@@ -56,6 +78,7 @@ int main(int argc, char **argv) {
     if (geteuid()) {
         struct ip6_config config={.forwarding=1};
         CHECK(ioctl(tx,IP6_SET_FORWARD,&config)==-1 && errno==EPERM);
+        CHECK(ioctl(tx,IP6_START_ADVERT,&config)==-1 && errno==EPERM);
     }
     struct sockaddr_in6 addr = {.sin6_family=AF_INET6, .sin6_addr=IN6ADDR_LOOPBACK_INIT};
     struct sockaddr_in6 peer = {0}, local = {0};

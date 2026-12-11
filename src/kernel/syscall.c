@@ -654,9 +654,10 @@ static void sys_ioctl(struct registers *regs) {
   }
 
   if (t->fd_table[fd].type == FD_TYPE_SOCKET &&
-      request >= IP6_GET_CONFIG && request <= IP6_SET_AUTO) {
+      request >= IP6_GET_CONFIG && request <= IP6_STOP_ADVERT) {
     if (t->fd_table[fd].data.sock->domain != AF_INET6) { regs->rax = -EAFNOSUPPORT; return; }
-    bool query = request == IP6_GET_CONFIG || request == IP6_GET_ROUTE || request == IP6_GET_AUTO;
+    bool query = request == IP6_GET_CONFIG || request == IP6_GET_ROUTE ||
+                 request == IP6_GET_AUTO || request == IP6_GET_ADVERT;
     if (!query && t->euid) { regs->rax = -EPERM; return; }
     union { struct ip6_config config; struct ip6_auto_info auto_info; } arg;
     bool automatic = request == IP6_GET_AUTO || request == IP6_SET_AUTO;

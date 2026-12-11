@@ -33,6 +33,14 @@ typedef struct {
     uint8_t prefix[16], gateway[16], bits;
 } route_t;
 
+struct advertising {
+    bool active, announced;
+    unsigned initial, withdrawals;
+    uint64_t last, next;
+    uint32_t seed;
+    uint8_t prefix[16];
+};
+
 struct ipv6_if {
     uint32_t scope;
     uint8_t addr[16];
@@ -47,6 +55,7 @@ struct ipv6_if {
     bool auto_disabled, automatic, had_router;
     unsigned solicitations;
     uint64_t next_solicit;
+    struct advertising advert;
 };
 
 static spinlock_t lock6;
@@ -54,6 +63,7 @@ static uint32_t next_scope = 1;
 static bool forwarding;
 static const uint8_t unspecified[16], loop[16] = {[15]=1};
 static const uint8_t all_nodes[16] = {0xff, 2, [15]=1};
+static const uint8_t all_routers[16] = {0xff, 2, [15]=2};
 
 static bool same(const uint8_t *a, const uint8_t *b) { return !memcmp(a,b,16); }
 static bool link_local(const uint8_t *a) { return a[0]==0xfe && (a[1]&0xc0)==0x80; }
@@ -230,11 +240,78 @@ static void router_poll(net_dev_t *dev, uint64_t now) {
     }
     if (f->solicitations>=3 || f->next_solicit>now) return;
     uint8_t body[16]={RS,[8]=1,1};
-    static const uint8_t routers[16]={0xff,2,[15]=2};
     memcpy(body+10,dev->mac_addr,6);
-    transmit_icmp(dev,f->addr,routers,NULL,body,sizeof(body));
+    transmit_icmp(dev,f->addr,all_routers,NULL,body,sizeof(body));
     f->solicitations++;
     f->next_solicit=now+4*SECOND;
+}
+
+/* RFC 4861 all-nodes advertisements. Jitter needs decorrelation, not secret
+   randomness. Seed the per-interface generator from its MAC and clock. */
+static unsigned jitter(struct advertising *a, unsigned bound) {
+    a->seed=a->seed*1664525u+1013904223u;
+    return a->seed%bound;
+}
+
+static uint64_t multicast_time(const struct advertising *a, uint64_t desired) {
+    uint64_t earliest=a->last ? a->last+3*SECOND : 0;
+    return desired<earliest ? earliest : desired;
+}
+
+static void stop_advertising(struct ipv6_if *f, uint64_t now) {
+    struct advertising *a=&f->advert;
+    if (!a->active) return;
+    a->active=false;
+    a->withdrawals=a->announced ? 3 : 0;
+    a->next=multicast_time(a,now);
+}
+
+static int start_advertising(net_dev_t *dev, uint64_t now) {
+    struct ipv6_if *f=dev->ip6;
+    struct advertising *a=&f->advert;
+    if (!forwarding || !(dev->flags&IFF_UP) || f->state!=READY ||
+        f->automatic || f->address_state!=IP6_READY || f->prefix_len!=64)
+        return -EADDRNOTAVAIL;
+    if (a->active) return 0;
+    if (a->withdrawals && memcmp(f->address,a->prefix,8)) return -EAGAIN;
+    memcpy(a->prefix,f->address,8);
+    if (!a->seed) {
+        a->seed=(uint32_t)now;
+        for (unsigned i=0; i<6; i++) a->seed=a->seed*33+dev->mac_addr[i];
+    }
+    a->initial=3;
+    a->announced=a->withdrawals!=0;
+    a->withdrawals=0;
+    a->active=true;
+    a->next=multicast_time(a,now+jitter(a,SECOND/2+1));
+    return 0;
+}
+
+static void advertise_poll(net_dev_t *dev, uint64_t now) {
+    struct ipv6_if *f=dev->ip6;
+    struct advertising *a=&f->advert;
+    if ((!a->active && !a->withdrawals) || now<a->next || f->state!=READY) return;
+    /* RA header, source link-layer address and autonomous on-link /64 PIO. */
+    uint8_t body[56]={RA,[4]=64,[16]=1,1,[24]=3,4,64,0xc0};
+    if (a->active) {
+        put16(body+6,90);
+        put16(body+30,3600); // Lower half of the 32-bit valid lifetime.
+        put16(body+34,1800);
+    }
+    memcpy(body+18,dev->mac_addr,6);
+    memcpy(body+40,a->prefix,16);
+    transmit_icmp(dev,f->addr,all_nodes,NULL,body,sizeof(body));
+    a->last=now;
+    if (!a->active) {
+        a->withdrawals--;
+        a->next=now+3*SECOND;
+    } else {
+        a->announced=true;
+        if (a->initial) a->initial--;
+        unsigned low=a->initial ? 4*SECOND : 10*SECOND;
+        unsigned high=a->initial ? 16*SECOND : 30*SECOND;
+        a->next=now+low+jitter(a,high-low+1);
+    }
 }
 
 void ipv6_poll(net_dev_t *dev) {
@@ -251,6 +328,7 @@ void ipv6_poll(net_dev_t *dev) {
         klog(LOG_INFO,"IPv6: link-local ready on scope %u",iface->scope);
     }
     router_poll(dev,now);
+    advertise_poll(dev,now);
     if (iface->state==READY && iface->address_state==IP6_TENTATIVE) {
         if (!iface->address_deadline) {
             iface->address_deadline=now+SECOND;
@@ -359,8 +437,11 @@ int ipv6_config(int request, struct ip6_config *cfg) {
     if (request==IP6_SET_FORWARD) {
         if (cfg->forwarding>1) { rc=-EINVAL; goto done; }
         if (forwarding!=(bool)cfg->forwarding) {
-            for (net_dev_t *d=network_devices; d; d=d->next)
-                if (d->ip6) reset_discovery(d->ip6);
+            for (net_dev_t *d=network_devices; d; d=d->next) {
+                if (!d->ip6) continue;
+                if (!cfg->forwarding) stop_advertising(d->ip6,timer_get_ticks());
+                reset_discovery(d->ip6);
+            }
         }
         forwarding=cfg->forwarding;
         if (!forwarding) {
@@ -388,6 +469,7 @@ int ipv6_config(int request, struct ip6_config *cfg) {
             if (!clear && (!routable(cfg->address) || !cfg->prefix_len || cfg->prefix_len>128)) {
                 rc=-EINVAL; break;
             }
+            stop_advertising(iface,timer_get_ticks());
             memcpy(iface->address,cfg->address,16);
             iface->prefix_len=cfg->prefix_len;
             iface->automatic=false;
@@ -401,6 +483,14 @@ int ipv6_config(int request, struct ip6_config *cfg) {
             }
             memcpy(iface->gateway,cfg->gateway,16);
             discard_pending(d,false);
+        } else if (request==IP6_START_ADVERT) {
+            rc=start_advertising(d,timer_get_ticks());
+        } else if (request==IP6_STOP_ADVERT) {
+            stop_advertising(iface,timer_get_ticks());
+        } else if (request==IP6_GET_ADVERT) {
+            memcpy(cfg->address,iface->advert.prefix,16);
+            cfg->prefix_len=iface->advert.active ? 64 : 0;
+            cfg->slot=iface->advert.withdrawals;
         } else if (request==IP6_GET_ROUTE || request==IP6_SET_ROUTE || request==IP6_DEL_ROUTE) {
             rc=configure_route(d,request,cfg);
         } else rc=-EINVAL;
@@ -648,6 +738,17 @@ void ipv6_receive(net_dev_t *dev, const uint8_t *frame, size_t size) {
     }
     if (n<8 || n>IP6_PAYLOAD || (ip[6]!=ICMP6 && ip[6]!=IPPROTO_UDP)) goto done;
     if (checksum(src,dst,ip[6],body,n)) { dev->rx_errors++; goto done; }
+    if (ip[6]==ICMP6 && body[0]==RS) {
+        bool source_option;
+        if (ip[7]!=255 || body[1] || !iface->advert.active ||
+            (!same(dst,all_routers) && !local_addr(iface,dst)) ||
+            (!same(src,unspecified) && !link_local(src) && !routable(src)) ||
+            !nd_options(body+8,n-8,1,mac,&source_option) ||
+            (same(src,unspecified) && source_option)) goto done;
+        uint64_t next=multicast_time(&iface->advert,timer_get_ticks()+jitter(&iface->advert,SECOND/2+1));
+        if (next<iface->advert.next) iface->advert.next=next;
+        goto done;
+    }
     if (ip[6]==ICMP6 && body[0]==RA) {
         bool source_option;
         if (ip[7]!=255 || body[1] || n<16 || !link_local(src) || same(src,iface->addr) ||

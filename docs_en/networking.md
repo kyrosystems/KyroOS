@@ -85,7 +85,7 @@ With a custom QEMU launcher, use `-netdev user,id=n0,ipv6-net=fd42:4b79:726f::/6
 
 The host accepts advertisements from link-local sources with Hop Limit 255 after validating the checksum and options. Each interface tracks up to four advertising routers and four on-link prefixes. A router lifetime of zero withdraws that router. A manual gateway takes precedence, then the host selects a live advertisement by router preference. Manual addresses also take precedence over the single supported SLAAC address. The L flag controls on-link routing independently of the A flag for address creation.
 
-When the preferred lifetime expires, `ip6 auto SCOPE` displays `SLAAC deprecated`. Applications may still use the address until its valid lifetime expires. The RFC 4862 two-hour rule applies to shortened unauthenticated validity announcements. A displayed lifetime of 4294967295 means infinite. Turning discovery off with `ip6 auto SCOPE off` discards learned addresses, routes and lifetimes on that interface. Restore discovery with `ip6 auto SCOPE on`. Enabling packet forwarding selects router mode and clears host discovery state. KyroOS routers currently use manual configuration and do not originate RAs. [Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861) · [Stateless Address Autoconfiguration](https://www.rfc-editor.org/rfc/rfc4862)
+When the preferred lifetime expires, `ip6 auto SCOPE` displays `SLAAC deprecated`. Applications may still use the address until its valid lifetime expires. The RFC 4862 two-hour rule applies to shortened unauthenticated validity announcements. A displayed lifetime of 4294967295 means infinite. Turning discovery off with `ip6 auto SCOPE off` discards learned addresses, routes and lifetimes on that interface. Restore discovery with `ip6 auto SCOPE on`. Enabling packet forwarding selects router mode and clears host discovery state. A router can announce its manually configured /64 on interfaces explicitly enabled by an administrator. [Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861) · [Stateless Address Autoconfiguration](https://www.rfc-editor.org/rfc/rfc4862)
 
 ```sh
 python3 tests/test_ipv6_autoconf.py --kvm --iso FILE.iso
@@ -127,6 +127,22 @@ ip6 forward off
 Remove a manual address with `ip6 addr SCOPE none`. An unexpired SLAAC address can then take its place if discovery is enabled. Reading configuration is available to ordinary users. Transit is disabled at boot. Forwarding preserves the IPv6 traffic class, flow label and payload, decrements Hop Limit, and resolves the outgoing neighbor with NDP. The router returns rate-limited ICMPv6 Time Exceeded, Destination Unreachable or Packet Too Big when it has a reverse route. Link-local packets stay on their original segment. Host applications currently use UDP and ICMPv6 Echo. DHCPv6, host TCP over IPv6, AAAA and path MTU discovery still require implementation.
 
 Run `python3 tests/test_ipv6_routing.py --kvm --iso FILE.iso` on Linux. Omit `--kvm` for QEMU software emulation. The test boots a guest with one E1000 NIC and one VirtIO NIC, each connected to a separate private Ethernet peer. It checks address conflicts, two-way transit, hop expiry, default and more-specific routes, route removal and a connected UDP socket exchanging data with an off-link endpoint. It needs no TAP devices, Internet access or host routing changes.
+
+### Advertise a routed /64 to hosts
+
+On a KyroOS router, run the following as root after configuring `fd42:1::1/64` and `fd42:2::1/64` and enabling forwarding. Use `ip6 show SCOPE` to confirm that both addresses have completed duplicate detection. Enable announcements independently on each interface.
+
+```sh
+ip6 advertise 1 on
+ip6 advertise 2 on
+ip6 advertise 1
+```
+
+A host with discovery enabled receives the on-link and autonomous flags, derives its own address in that /64, and installs the router's link-local address as its default gateway. The router sends initial advertisements, answers Router Solicitations and then announces at randomized intervals between 10 and 30 seconds. The default router lifetime is 90 seconds. Prefix validity is 3600 seconds and the preferred lifetime is 1800 seconds.
+
+Run `ip6 advertise SCOPE off` to retire a prefix on one interface. Reconfiguring its address also stops advertisements. Disabling forwarding stops advertisements on every interface. The router sends three final multicast advertisements, at least three seconds apart, with zero router and prefix lifetimes. Hosts withdraw the default and deprecate the address under the RFC 4862 lifetime rules. Wait for `ip6 advertise SCOPE` to report zero pending withdrawals before advertising a different prefix.
+
+Run `python3 tests/test_ipv6_advertise.py --kvm --iso FILE.iso` to inspect solicited, periodic and final advertisements and exercise three KyroOS guests. Two ordinary-user endpoints learn different prefixes and exchange UDP through a guest router. Disabling the router withdraws the default on both endpoints. All Ethernet links are private QEMU socket pairs.
 
 ## DNS reply validation
 

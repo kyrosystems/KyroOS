@@ -17,7 +17,7 @@ static int usage(void) {
     print("ip6 show SCOPE | addr SCOPE ADDRESS LENGTH | addr SCOPE none\n"
           "ip6 via SCOPE LINK_LOCAL_GATEWAY | via SCOPE none | forward on|off\n"
           "ip6 route SCOPE NETWORK LENGTH GATEWAY | del SCOPE NETWORK LENGTH | routes SCOPE\n"
-          "ip6 auto SCOPE [on|off]\n");
+          "ip6 auto SCOPE [on|off] | advertise SCOPE [on|off]\n");
     return 2;
 }
 
@@ -34,7 +34,12 @@ int main(int argc, char **argv) {
         if (scope<=0) return usage();
         cfg.scope=scope;
         if (!strcmp(argv[1],"show") && argc==3) op=IP6_GET_CONFIG;
-        else if (!strcmp(argv[1],"auto") && (argc==3 || argc==4)) {
+        else if (!strcmp(argv[1],"advertise") && (argc==3 || argc==4)) {
+            if (argc==3) op=IP6_GET_ADVERT;
+            else if (!strcmp(argv[3],"on")) op=IP6_START_ADVERT;
+            else if (!strcmp(argv[3],"off")) op=IP6_STOP_ADVERT;
+            else return usage();
+        } else if (!strcmp(argv[1],"auto") && (argc==3 || argc==4)) {
             if (argc==4 && strcmp(argv[3],"off") && strcmp(argv[3],"on")) return usage();
             op=argc==3 ? IP6_GET_AUTO : IP6_SET_AUTO;
         }
@@ -87,6 +92,12 @@ int main(int argc, char **argv) {
     int error=errno;
     close(fd);
     if (rc<0) { printf("ip6: configuration failed (errno %d)\n", error); return 1; }
+    if (op==IP6_GET_ADVERT) {
+        char prefix[46];
+        inet_ntop(AF_INET6,cfg.address,prefix,sizeof(prefix));
+        if (cfg.prefix_len) printf("advertising %s/%u\n",prefix,(unsigned)cfg.prefix_len);
+        else printf("advertising off, withdrawals pending %u\n",cfg.slot);
+    }
     if (op==IP6_GET_CONFIG) {
         const char *states[]={"none","tentative","ready","duplicate"};
         char addr[46], via[46], link[46];

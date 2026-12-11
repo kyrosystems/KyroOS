@@ -75,7 +75,7 @@ class Link:
 
 
 @contextmanager
-def guest(args, count):
+def guest(args, count, connections=()):
     with ExitStack() as stack:
         tmp=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         log=tmp/'serial.log'
@@ -85,14 +85,15 @@ def guest(args, count):
                    '-device','virtio-rng-pci,disable-modern=on,disable-legacy=off']
         if args.kvm:
             command += ['-accel','kvm','-cpu','host']
-        if not links:
+        interfaces=[(link.child,link.router_mac) for link in links]+list(connections)
+        if not interfaces:
             command += ['-netdev','user,id=slirp,ipv6-net=fd42:4b79:726f::/64',
                         '-device','e1000,netdev=slirp,mac=52:54:00:00:00:01']
-        for index,link in enumerate(links):
+        for index,(endpoint,mac) in enumerate(interfaces):
             model = 'virtio-net-pci,disable-modern=on' if index else 'e1000'
-            command += ['-netdev',f'socket,id=n{index},fd={link.child.fileno()}',
-                        '-device',f'{model},netdev=n{index},mac={link.router_mac.hex(":")}']
-        vm = subprocess.Popen(command,pass_fds=tuple(link.child.fileno() for link in links),
+            command += ['-netdev',f'socket,id=n{index},fd={endpoint.fileno()}',
+                        '-device',f'{model},netdev=n{index},mac={mac.hex(":")}']
+        vm = subprocess.Popen(command,pass_fds=tuple(endpoint.fileno() for endpoint,_ in interfaces),
                               stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
         def stop():
             vm.terminate()
