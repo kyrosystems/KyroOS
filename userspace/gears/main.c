@@ -31,13 +31,24 @@ static void draw(const gear *g, float x, float y, float angle, float r, float b,
     glRotatef(-13, 0, 1, 0);
     glTranslatef(x, y, 0);
     glRotatef(angle, 0, 0, 1);
+    glColor3f(r, b, c);
+    glBegin(GL_QUAD_STRIP);
+    for (int i = 0; i <= g->count; i++) {
+        vertex(g->bore[i], z);
+        vertex(g->rim[i], z);
+    }
+    glEnd();
+    glColor3f(.45f*r, .45f*b, .45f*c);
+    glBegin(GL_QUAD_STRIP);
+    for (int i = g->count; i >= 0; i--) {
+        vertex(g->bore[i], -z);
+        vertex(g->rim[i], -z);
+    }
+    glEnd();
+
     glBegin(GL_QUADS);
     for (int i = 0; i < g->count; i++) {
         point a = g->rim[i], d = g->rim[i+1], u = g->bore[i], v = g->bore[i+1];
-        glColor3f(r, b, c);
-        vertex(u,z); vertex(a,z); vertex(d,z); vertex(v,z);
-        glColor3f(.45f*r, .45f*b, .45f*c);
-        vertex(u,-z); vertex(v,-z); vertex(d,-z); vertex(a,-z);
         float light = (i % 2) ? .66f : .38f;
         glColor3f(light*r, light*b, light*c);
         vertex(a,z); vertex(a,-z); vertex(d,-z); vertex(d,z);

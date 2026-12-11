@@ -60,6 +60,21 @@ Run `python3 tests/console_smoke.py --bench --iso FILE.iso`. It renders 24 frame
 
 On build 1850 with a Radeon RX 480 (RADV) at 1280×800, a 240-frame guest run under QEMU TCG measured 8.89 FPS on the CPU and 53.69 FPS on the GPU. A separate KVM run with the same GPU recorded 206.89 FPS. Both GPU runs completed all 240 frames. These are headless scene throughput measurements from the guest clock. Monitor refresh is independent.
 
+## GL primitive streams and gears
+
+KyroOS GL accepts independent lines, triangles and quads and connected quad strips (`GL_QUAD_STRIP`). Keep adding vertices between `glBegin` and `glEnd` for a long mesh. The GL front end flushes batches of 96 vertices and retains the last pair of a strip for the next quad. Previously it discarded vertices beyond 2048. Run `python3 tests/test_gl_primitives.py` to check primitive order, incomplete tails and streams that span several batches.
+
+Build 1858 draws the front and back faces of each gear with quad strips. At the same resolution and gear detail, the guest transforms 1932 vertices per frame, down from 2560 (24.5% fewer). Both versions submit 1280 triangles. On a Radeon RX 480 the resulting 1280×800 gear images matched pixel for pixel at rotations of 0°, 25°, 90°, 137°, 231° and 350°.
+
+The following results come from six alternating runs on the same RX 480 with RADV, QEMU KVM and a 1280×800 guest. For each ISO, run `python3 tests/console_smoke.py --user user --gpu --kvm --long --iso IMAGE.iso`. Every run completed all 240 frames on the GPU. The two timing columns give the median of the three per-run medians.
+
+| Build | Guest FPS per run | Median completion interval | Median host render time |
+| --- | --- | --- | --- |
+| 1856 | 258.06, 258.06, 258.06 | 2.62 ms | 1.20 ms |
+| 1858 | 247.42, 275.86, 226.41 | 2.75 ms | 1.18 ms |
+
+The median guest FPS fell from 258.06 to 247.42 in this sample. Other guest tests shared the host during measurement. The reduction in vertex processing did not produce a repeatable frame-rate gain in this configuration.
+
 ## Mesa GLU projection utilities
 
 [glu.c](../userspace/lib/libgl/glu.c) uses the Mesa GLU 9.0.3 projection code. See [source notices](../THIRD_PARTY.md) for the license and archive digest. The port provides `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` and `gluPickMatrix`. Run `gears --check` to test projection, unprojection and singular matrix rejection. GLU uses the native GL implementation. Gallium, Zink and Lavapipe are still pending.

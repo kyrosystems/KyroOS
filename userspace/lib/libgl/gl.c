@@ -5,7 +5,8 @@
 #include <math.h>
 #include <string.h>
 
-#define MAX_VERTICES 2048
+// A full batch ends on a line, triangle, quad or strip-pair boundary.
+#define VERTEX_BATCH 96
 #define STACK_DEPTH 16
 #define MAX_TEXTURES 64
 
@@ -62,7 +63,7 @@ typedef struct {
     // Primitives
     GLenum begin_mode;
     bool in_begin;
-    gl_vertex_t vertices[MAX_VERTICES];
+    gl_vertex_t vertices[VERTEX_BATCH];
     int vertex_count;
 
     // Textures
@@ -366,8 +367,43 @@ static void transform_vertex(gl_vertex_t *v) {
     }
 }
 
+// Forward declaration from rasterizer.c
+void gl_rasterize_triangle(const gl_vertex_t *v0, const gl_vertex_t *v1, const gl_vertex_t *v2);
+void gl_rasterize_line(const gl_vertex_t *v0, const gl_vertex_t *v1);
+
+static void flush_vertices(void) {
+    if (gl_ctx.begin_mode == GL_TRIANGLES) {
+        for (int i = 0; i + 2 < gl_ctx.vertex_count; i += 3) {
+            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1], &gl_ctx.vertices[i+2]);
+        }
+    } else if (gl_ctx.begin_mode == GL_QUADS) {
+        for (int i = 0; i + 3 < gl_ctx.vertex_count; i += 4) {
+            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1], &gl_ctx.vertices[i+2]);
+            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+2], &gl_ctx.vertices[i+3]);
+        }
+    } else if (gl_ctx.begin_mode == GL_QUAD_STRIP) {
+        for (int i = 0; i + 3 < gl_ctx.vertex_count; i += 2) {
+            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1], &gl_ctx.vertices[i+3]);
+            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+3], &gl_ctx.vertices[i+2]);
+        }
+    } else if (gl_ctx.begin_mode == GL_LINES) {
+        for (int i = 0; i + 1 < gl_ctx.vertex_count; i += 2) {
+            gl_rasterize_line(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1]);
+        }
+    }
+}
+
 void glVertex3f(GLfloat x, GLfloat y, GLfloat z) {
-    if (!gl_ctx.in_begin || gl_ctx.vertex_count >= MAX_VERTICES) return;
+    if (!gl_ctx.in_begin) return;
+    if (gl_ctx.vertex_count == VERTEX_BATCH) {
+        flush_vertices();
+        gl_ctx.vertex_count = 0;
+        if (gl_ctx.begin_mode == GL_QUAD_STRIP) {
+            gl_ctx.vertices[0] = gl_ctx.vertices[VERTEX_BATCH - 2];
+            gl_ctx.vertices[1] = gl_ctx.vertices[VERTEX_BATCH - 1];
+            gl_ctx.vertex_count = 2;
+        }
+    }
     gl_vertex_t *v = &gl_ctx.vertices[gl_ctx.vertex_count++];
     v->x = x; v->y = y; v->z = z; v->w = 1.0f;
     v->r = gl_ctx.cur_r; v->g = gl_ctx.cur_g; v->b = gl_ctx.cur_b; v->a = gl_ctx.cur_a;
@@ -378,28 +414,10 @@ void glVertex3f(GLfloat x, GLfloat y, GLfloat z) {
 void glVertex2f(GLfloat x, GLfloat y) { glVertex3f(x, y, 0.0f); }
 void glVertex3fv(const GLfloat *v) { glVertex3f(v[0], v[1], v[2]); }
 
-// Forward declaration from rasterizer.c
-void gl_rasterize_triangle(const gl_vertex_t *v0, const gl_vertex_t *v1, const gl_vertex_t *v2);
-void gl_rasterize_line(const gl_vertex_t *v0, const gl_vertex_t *v1);
-
 void glEnd(void) {
     if (!gl_ctx.in_begin) return;
+    flush_vertices();
     gl_ctx.in_begin = false;
-
-    if (gl_ctx.begin_mode == GL_TRIANGLES) {
-        for (int i = 0; i + 2 < gl_ctx.vertex_count; i += 3) {
-            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1], &gl_ctx.vertices[i+2]);
-        }
-    } else if (gl_ctx.begin_mode == GL_QUADS) {
-        for (int i = 0; i + 3 < gl_ctx.vertex_count; i += 4) {
-            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1], &gl_ctx.vertices[i+2]);
-            gl_rasterize_triangle(&gl_ctx.vertices[i], &gl_ctx.vertices[i+2], &gl_ctx.vertices[i+3]);
-        }
-    } else if (gl_ctx.begin_mode == GL_LINES) {
-        for (int i = 0; i + 1 < gl_ctx.vertex_count; i += 2) {
-            gl_rasterize_line(&gl_ctx.vertices[i], &gl_ctx.vertices[i+1]);
-        }
-    }
 }
 
 void glGenTextures(GLsizei n, GLuint *textures) {
