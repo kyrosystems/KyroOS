@@ -63,6 +63,11 @@ class Peer:
                     raise TimeoutError("no IPv6 frame")
                 continue
             assert frame[6:12] == GUEST_MAC and frame[14] >> 4 == 6, frame.hex()
+            if frame[20]==58 and frame[54]==133:
+                routers=ip("ff02::2")
+                assert frame[:6]==b"\x33\x33"+routers[-4:] and frame[21]==255
+                assert frame[22:54]==GUEST+routers and checksum(GUEST,routers,58,frame[54:70])==0
+                continue
             assert frame[:6] == (b"\x33\x33" + dst[-4:] if dst[0] == 255 else HOST_MAC)
             assert frame[22:38] == source and frame[38:54] == dst, frame.hex()
             n, proto, hop = struct.unpack_from("!HBB", frame, 18)

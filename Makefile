@@ -39,7 +39,7 @@ K_OBJS = $(patsubst src/kernel/%.c, $(BUILD_DIR)/kernel/%.o, $(K_SRCS))
 # qemu flags
 QEMU_FLAGS = -machine accel=kvm:tcg -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
              -device e1000,netdev=net0 \
-             -netdev user,id=net0,hostname=kyroos,dns=8.8.8.8 \
+             -netdev user,id=net0,hostname=kyroos,dns=8.8.8.8,ipv6-net=fd42:4b79:726f::/64 \
              -device virtio-rng-pci,disable-modern=on,disable-legacy=off \
              -display sdl
 

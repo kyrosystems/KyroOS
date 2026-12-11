@@ -11,6 +11,8 @@
 #define IP6_GET_ROUTE 0x6934
 #define IP6_SET_ROUTE 0x6935
 #define IP6_DEL_ROUTE 0x6936
+#define IP6_GET_AUTO 0x6937
+#define IP6_SET_AUTO 0x6938
 #define IP6_ROUTE_SLOTS 8
 
 enum ip6_addr_state { IP6_NONE, IP6_TENTATIVE, IP6_READY, IP6_DUPLICATE };
@@ -18,6 +20,13 @@ struct ip6_config {
     uint32_t scope, slot;
     uint8_t address[16], gateway[16], link_local[16];
     uint8_t prefix_len, forwarding, address_state, link_state;
+};
+
+struct ip6_auto_info {
+    uint32_t scope;
+    uint8_t enabled, slaac, deprecated, reserved;
+    uint32_t preferred_seconds, valid_seconds, router_seconds;
+    uint8_t router[16];
 };
 
 #endif

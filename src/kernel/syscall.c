@@ -623,15 +623,16 @@ static void sys_ioctl(struct registers *regs) {
   }
 
   if (t->fd_table[fd].type == FD_TYPE_SOCKET &&
-      request >= IP6_GET_CONFIG && request <= IP6_DEL_ROUTE) {
+      request >= IP6_GET_CONFIG && request <= IP6_SET_AUTO) {
     if (t->fd_table[fd].data.sock->domain != AF_INET6) { regs->rax = -EAFNOSUPPORT; return; }
-    bool query = request == IP6_GET_CONFIG || request == IP6_GET_ROUTE;
+    bool query = request == IP6_GET_CONFIG || request == IP6_GET_ROUTE || request == IP6_GET_AUTO;
     if (!query && t->euid) { regs->rax = -EPERM; return; }
-    struct ip6_config config;
-    if (copy_from_user(&config, argp, sizeof(config))) { regs->rax = -EFAULT; return; }
-    int rc = ipv6_config(request, &config);
-    if (!rc && query && copy_to_user(argp, &config, sizeof(config)))
-      rc = -EFAULT;
+    union { struct ip6_config config; struct ip6_auto_info auto_info; } arg;
+    bool automatic = request == IP6_GET_AUTO || request == IP6_SET_AUTO;
+    size_t size = automatic ? sizeof(arg.auto_info) : sizeof(arg.config);
+    if (copy_from_user(&arg, argp, size)) { regs->rax = -EFAULT; return; }
+    int rc = automatic ? ipv6_auto_config(request, &arg.auto_info) : ipv6_config(request, &arg.config);
+    if (!rc && query && copy_to_user(argp, &arg, size)) rc = -EFAULT;
     regs->rax = rc;
     return;
   }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot a KyroOS router between two independent Ethernet socketpairs."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import socket
 import struct
@@ -43,8 +43,8 @@ class Link:
         frame = dest + self.peer_mac + b'\x86\xdd' + pkt
         self.socket.sendall(struct.pack('!I', len(frame)) + frame)
 
-    def recv(self):
-        self.socket.settimeout(8)
+    def recv(self, allow_rs=False, timeout=8):
+        self.socket.settimeout(timeout)
         while True:
             size, = struct.unpack('!I', self.stream.read(4))
             assert 0 < size <= 65536
@@ -56,10 +56,15 @@ class Link:
             assert pkt[0]>>4 == 6 and len(pkt) == 40 + int.from_bytes(pkt[4:6], 'big')
             assert frame[:6] == (b'\x33\x33'+pkt[36:40] if pkt[24]==255 else self.peer_mac)
             assert checksum(pkt[8:24], pkt[24:40], pkt[6], pkt[40:]) == 0
+            if pkt[6]==ICMP6 and pkt[40]==133:
+                assert pkt[7]==255 and pkt[8:40]==self.router_local+ip('ff02::2')
+                assert pkt[48:]==bytes([1,1])+self.router_mac
+                if not allow_rs:
+                    continue
             return pkt
 
     def solicitation(self, target, dad=False):
-        pkt = self.recv()
+        pkt = self.recv(timeout=40 if dad else 8)
         assert pkt[6:8] == bytes([ICMP6,255]) and pkt[8:24] == (bytes(16) if dad else self.router_local), pkt.hex()
         assert pkt[24:40] == group(target) and pkt[40:42] == bytes([135,0]) and pkt[48:64] == target
         assert pkt[64:] == (b'' if dad else bytes([1,1])+self.router_mac)
@@ -69,21 +74,25 @@ class Link:
         self.send(packet(address, ip('ff02::1') if dad else self.router_local, ICMP6, body, 255))
 
 
-def run(args):
+@contextmanager
+def guest(args, count):
     with ExitStack() as stack:
         tmp=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         log=tmp/'serial.log'
-        a,b = (Link(stack,index) for index in (1,2))
+        links=[Link(stack,index+1) for index in range(count)]
         command = [args.qemu,'-m','256M','-cdrom',str(args.iso),'-display','none','-no-reboot',
                    '-serial',f'file:{log}','-monitor','stdio',
                    '-device','virtio-rng-pci,disable-modern=on,disable-legacy=off']
         if args.kvm:
             command += ['-accel','kvm','-cpu','host']
-        for index,link in enumerate((a,b)):
+        if not links:
+            command += ['-netdev','user,id=slirp,ipv6-net=fd42:4b79:726f::/64',
+                        '-device','e1000,netdev=slirp,mac=52:54:00:00:00:01']
+        for index,link in enumerate(links):
             model = 'virtio-net-pci,disable-modern=on' if index else 'e1000'
             command += ['-netdev',f'socket,id=n{index},fd={link.child.fileno()}',
                         '-device',f'{model},netdev=n{index},mac={link.router_mac.hex(":")}']
-        vm = subprocess.Popen(command,pass_fds=(a.child.fileno(),b.child.fileno()),
+        vm = subprocess.Popen(command,pass_fds=tuple(link.child.fileno() for link in links),
                               stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
         def stop():
             vm.terminate()
@@ -104,8 +113,17 @@ def run(args):
                 vm.stdin.flush()
                 time.sleep(.07)
             if line.startswith('ip6 '):
-                wait('root@kyroos',offset)
+                wait('@kyroos',offset)
             return offset
+        try:
+            yield links, wait, enter
+        except Exception:
+            if log.exists(): print(log.read_text(errors='replace')[-1800:])
+            raise
+
+
+def run(args):
+    with guest(args,2) as ((a,b),wait,enter):
         a.solicitation(a.router_local,True)
         b.solicitation(b.router_local,True)
         wait('kyroos login:')

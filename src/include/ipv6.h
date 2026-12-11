@@ -4,6 +4,7 @@
 #include "socket.h"
 #include "ip6_config.h"
 
+int ipv6_auto_config(int request, struct ip6_auto_info *info);
 int ipv6_config(int request, struct ip6_config *config);
 
 void ipv6_attach(net_dev_t *dev);
