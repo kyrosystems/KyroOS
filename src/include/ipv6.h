@@ -2,6 +2,9 @@
 #define KYRO_IPV6_H
 
 #include "socket.h"
+#include "ip6_config.h"
+
+int ipv6_config(int request, struct ip6_config *config);
 
 void ipv6_attach(net_dev_t *dev);
 void ipv6_poll(net_dev_t *dev);

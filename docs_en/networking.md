@@ -1,10 +1,10 @@
-# IPv4 and link-local IPv6 in QEMU
+# IPv4 and IPv6 routing in QEMU
 
 Boot with `make run` using E1000 and QEMU user networking. Wait for `DHCP: BOUND!` on serial, then run `ifconfig` in the guest. In the default QEMU network, 10.0.2.2 reaches host services. The guest loopback address is 127.0.0.1. No inbound port forwarding is needed for the [HTTP fixture](testing.md).
 
 `posixcheck` exercises TCP listen, connect, accept and exchange plus UDP loopback. The native ABI currently takes IPv4 addresses in host order (`0x7f000001` for loopback) and ports in network order via `htons`. Each UDP socket holds up to 16 datagrams totaling at most 4096 bytes. A short receive discards the rest of that datagram.
 
-If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. IPv6 routing beyond the local link, TCP loss recovery and half-close handling remain incomplete. The [TLS client](tls_https_status.md) verifies X.509 certificates against three embedded roots in build 1859. The HTTPS guide lists the anchors and explains how to verify their fingerprints.
+If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. TCP loss recovery and half-close handling remain incomplete. The [TLS client](tls_https_status.md) verifies X.509 certificates against three embedded roots in build 1859. The HTTPS guide lists the anchors and explains how to verify their fingerprints.
 
 ## IPv6 UDP loopback
 
@@ -29,7 +29,7 @@ int bind_local(void) {
 }
 ```
 
-Binding accepts `::`, `::1` or a link-local address assigned to an interface. The wildcard `::` accepts both loopback and link-local traffic. The loopback path works without a NIC. Unsupported destinations return `ENETUNREACH` and TCP over IPv6 returns `EOPNOTSUPP`.
+Binding accepts `::`, `::1` or an active link-local, global or unique-local address assigned to an interface. The wildcard `::` accepts loopback and interface traffic. The loopback path works without a NIC. Unsupported destinations return `ENETUNREACH` and TCP over IPv6 returns `EOPNOTSUPP`.
 
 ## IPv6 on an Ethernet link
 
@@ -57,7 +57,7 @@ int send_link_local(void) {
 
 With a 1500-byte MTU, the UDP payload limit is 1452 bytes. Larger messages return `EMSGSIZE`. Each interface caches eight neighbors for 30 seconds. During resolution, one pending datagram per peer is allowed. A second send to that peer returns `EAGAIN` and a full cache returns `ENOBUFS`. A successful send means the kernel accepted the datagram. After three unanswered probes the kernel drops it.
 
-The guest answers unicast ICMPv6 Echo Requests and handles Neighbor Solicitations and Advertisements. It validates checksums, NDP hop limits and link-layer options. NDP does not authenticate peers. Global addresses, router advertisements, SLAAC prefixes, DHCPv6, forwarding, extension headers, fragmentation, TCP and AAAA lookups remain unsupported for IPv6.
+The guest answers unicast ICMPv6 Echo Requests and handles Neighbor Solicitations and Advertisements. It validates checksums, NDP hop limits and link-layer options. NDP does not authenticate peers. Extension headers and fragment reassembly for local delivery remain unsupported.
 
 ### Isolated Ethernet test
 
@@ -71,6 +71,40 @@ python3 tests/test_ipv6.py --nic virtio
 The [test](../tests/test_ipv6.py) connects QEMU to a Python peer with a private socket pair. It requires no TAP device, root privileges or Internet access. The first boot checks duplicate detection, rejects malformed NDP messages, sends bursts of echo requests and runs `net6check` and `net6check wire`. The latter expects the fixture peer at `fe80::2%1`. A second boot injects a conflicting address before activation. The VirtIO test uses the transitional PCI device with legacy I/O enabled.
 
 `inet_pton` and `inet_ntop` use network-order bytes. The new `sockaddr_in6` accepts them directly. To integrate with the existing IPv4 ABI use `ntohl` on `in_addr.s_addr` before assigning `sin_addr`. Use `htonl` for the reverse conversion. Run `python3 tests/test_inet.py` to compare against Python socket conversions and verify malformed-input rejection.
+
+## Static IPv6 routing
+
+In KyroOS, scope numbers identify Ethernet interfaces in registration order. Check each link with `ip6 show 1` or `ip6 show 2`. Assign one global unicast or unique-local address per interface as root. The prefix length can be 1 through 128. Wait for the state to change from `tentative` to `ready` after duplicate detection. A conflicting address stays `duplicate` until reconfigured.
+
+For a host on the `fd42:1::/64` network, use the actual address of a router on the same link as the gateway. This example assumes that router owns `fe80::9`.
+
+```sh
+ip6 addr 1 fd42:1::20 64
+ip6 via 1 fe80::9
+ip6 show 1
+```
+
+A KyroOS router can join two independent virtual Ethernet networks. Assign one address on each and enable forwarding. Configure hosts in each network to use the router's link-local address on their own segment as their gateway. `ip6 show SCOPE` displays that address. All configuration lasts until reboot.
+
+```sh
+ip6 addr 1 fd42:1::1 64
+ip6 addr 2 fd42:2::1 64
+ip6 forward on
+```
+
+Connected prefixes are installed when their addresses become ready. For a third subnet behind a different router, install a network route. The next hop must be a link-local address on the specified Ethernet segment. Each interface holds eight additional routes. The most specific prefix wins, with a directly connected route preferred at equal length. An ambiguous route across interfaces requires a bound source or explicit scope.
+
+```sh
+ip6 route 2 fd42:3:: 64 fe80::7
+ip6 routes 2
+ip6 del 2 fd42:3:: 64
+ip6 via 1 none
+ip6 forward off
+```
+
+Remove an interface's global address with `ip6 addr SCOPE none`. Reading configuration is available to ordinary users. Transit is disabled at boot. Forwarding preserves the IPv6 traffic class, flow label and payload, decrements Hop Limit, and resolves the outgoing neighbor with NDP. The router returns rate-limited ICMPv6 Time Exceeded, Destination Unreachable or Packet Too Big when it has a reverse route. Link-local packets stay on their original segment. Host applications currently use UDP and ICMPv6 Echo. Router advertisements, SLAAC, DHCPv6, host TCP over IPv6, AAAA and path MTU discovery still require implementation.
+
+Run `python3 tests/test_ipv6_routing.py --kvm --iso FILE.iso` on Linux. Omit `--kvm` for QEMU software emulation. The test boots a guest with one E1000 NIC and one VirtIO NIC, each connected to a separate private Ethernet peer. It checks address conflicts, two-way transit, hop expiry, default and more-specific routes, route removal and a connected UDP socket exchanging data with an off-link endpoint. It needs no TAP devices, Internet access or host routing changes.
 
 ## DNS reply validation
 

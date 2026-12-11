@@ -17,6 +17,7 @@
 #include "vfs.h"
 #include "vmm.h"
 #include "uaccess.h"
+#include "ipv6.h"
 #include "pipe.h"
 #include "rtc.h"
 #include "procinfo.h"
@@ -618,6 +619,20 @@ static void sys_ioctl(struct registers *regs) {
   thread_t *t = get_current_thread();
   if (!t || fd < 0 || fd >= MAX_FILES || t->fd_table[fd].type == FD_TYPE_NONE) {
     regs->rax = (uint64_t)-EBADF;
+    return;
+  }
+
+  if (t->fd_table[fd].type == FD_TYPE_SOCKET &&
+      request >= IP6_GET_CONFIG && request <= IP6_DEL_ROUTE) {
+    if (t->fd_table[fd].data.sock->domain != AF_INET6) { regs->rax = -EAFNOSUPPORT; return; }
+    bool query = request == IP6_GET_CONFIG || request == IP6_GET_ROUTE;
+    if (!query && t->euid) { regs->rax = -EPERM; return; }
+    struct ip6_config config;
+    if (copy_from_user(&config, argp, sizeof(config))) { regs->rax = -EFAULT; return; }
+    int rc = ipv6_config(request, &config);
+    if (!rc && query && copy_to_user(argp, &config, sizeof(config)))
+      rc = -EFAULT;
+    regs->rax = rc;
     return;
   }
 

@@ -1,4 +1,4 @@
-// IPv6 on a single Ethernet link. No forwarding, fragments or extension headers.
+// IPv6 Ethernet host and static router. Interface and neighbor state is protected by lock6.
 #include "ipv6.h"
 #include "errno.h"
 #include "heap.h"
@@ -15,26 +15,36 @@
 #define SECOND 100u
 #define NEIGHBORS 8
 
-// Each incomplete entry owns one UDP datagram until resolution or timeout.
+// Each incomplete entry owns one complete IPv6 packet until resolution or timeout.
 // Never retain userspace pointers across an asynchronous NDP exchange.
 typedef struct {
     uint8_t ip[16], mac[6];
     uint64_t deadline;
     unsigned probes;
     uint16_t size;
-    uint8_t udp[IP6_PAYLOAD];
+    uint8_t packet[IP6_MTU];
+    bool transit;
 } neighbor_t;
+
+typedef struct {
+    uint8_t prefix[16], gateway[16], bits;
+} route_t;
 
 struct ipv6_if {
     uint32_t scope;
     uint8_t addr[16];
     enum { NEW, TENTATIVE, READY, DUPLICATE } state;
+    uint8_t address[16], gateway[16], prefix_len;
+    enum ip6_addr_state address_state;
+    uint64_t address_deadline;
     uint64_t deadline;
     neighbor_t neighbors[NEIGHBORS];
+    route_t routes[IP6_ROUTE_SLOTS];
 };
 
 static spinlock_t lock6;
 static uint32_t next_scope = 1;
+static bool forwarding;
 static const uint8_t unspecified[16], loop[16] = {[15]=1};
 static const uint8_t all_nodes[16] = {0xff, 2, [15]=1};
 
@@ -66,33 +76,75 @@ static uint16_t checksum(const uint8_t *src, const uint8_t *dst, uint8_t protoco
     return (uint16_t)~sum;
 }
 
-static void transmit(net_dev_t *dev, const uint8_t *src, const uint8_t *dst,
-                     const uint8_t *mac, uint8_t protocol, const uint8_t *body, size_t n) {
-    uint8_t frame[14+IP6_MTU];
-    uint8_t *ip = frame+14, *payload = ip+40;
-    if (n>IP6_PAYLOAD || (dev->mtu && n+40>dev->mtu)) {
-        dev->tx_dropped++;
-        return;
+static bool routable(const uint8_t *ip) {
+    return (ip[0] & 0xe0)==0x20 || (ip[0] & 0xfe)==0xfc;
+}
+
+static bool prefix_match(const uint8_t *a, const uint8_t *b, unsigned bits) {
+    unsigned bytes=bits/8, tail=bits%8;
+    return !memcmp(a,b,bytes) && (!tail || !((a[bytes]^b[bytes]) >> (8-tail)));
+}
+
+static bool local_addr(const struct ipv6_if *iface, const uint8_t *ip) {
+    return same(ip,iface->addr) ||
+           (iface->address_state==IP6_READY && same(ip,iface->address));
+}
+
+/* Connected prefixes win ties with manually installed routes.
+   The score also lets callers compare routes on different interfaces. */
+static int lookup(const struct ipv6_if *f, const uint8_t *to, const uint8_t **hop) {
+    *hop=to;
+    if (link_local(to)) return same(to,f->addr) ? 260 : 1;
+    if (!routable(to) || f->address_state!=IP6_READY) return -1;
+    if (same(to,f->address)) return 260;
+    int score=-1;
+    if (prefix_match(to,f->address,f->prefix_len)) score=2*f->prefix_len+1;
+    else if (!same(f->gateway,unspecified)) {
+        score=0;
+        *hop=f->gateway;
     }
-    if (dst[0]==0xff) {
+    for (unsigned i=0; i<IP6_ROUTE_SLOTS; ++i) {
+        const route_t *r=&f->routes[i];
+        if (r->bits && 2*r->bits>score && prefix_match(to,r->prefix,r->bits)) {
+            score=2*r->bits;
+            *hop=r->gateway;
+        }
+    }
+    return score;
+}
+
+static void emit(net_dev_t *dev, const uint8_t *mac, const uint8_t *packet, size_t n) {
+    uint8_t frame[14+IP6_MTU];
+    if (n>IP6_MTU || (dev->mtu && n>dev->mtu)) { dev->tx_dropped++; return; }
+    if (packet[24]==0xff) {
         frame[0]=frame[1]=0x33;
-        memcpy(frame+2,dst+12,4);
+        memcpy(frame+2,packet+36,4);
     } else memcpy(frame,mac,6);
     memcpy(frame+6,dev->mac_addr,6);
     put16(frame+12,0x86dd);
+    memcpy(frame+14,packet,n);
+    dev->send_packet(dev,frame,14+n);
+}
+
+static void header(uint8_t *ip, const uint8_t *src, const uint8_t *dst,
+                   uint8_t protocol, size_t n, unsigned hops) {
     memset(ip,0,4);
     ip[0]=0x60;
     put16(ip+4,n);
     ip[6]=protocol;
-    ip[7]=protocol==ICMP6 && (body[0]==NS || body[0]==NA) ? 255 : 64;
+    ip[7]=hops;
     memcpy(ip+8,src,16);
     memcpy(ip+24,dst,16);
-    memcpy(payload,body,n);
-    size_t off = protocol==ICMP6 ? 2 : 6;
-    put16(payload+off,0);
-    uint16_t sum = checksum(src,dst,protocol,payload,n);
-    put16(payload+off,!sum && protocol==IPPROTO_UDP ? 0xffff : sum);
-    dev->send_packet(dev,frame,54+n);
+}
+
+static void transmit_icmp(net_dev_t *dev, const uint8_t *src, const uint8_t *dst,
+                          const uint8_t *mac, const uint8_t *body, size_t n) {
+    uint8_t packet[IP6_MTU];
+    header(packet,src,dst,ICMP6,n,(body[0]==NS || body[0]==NA) ? 255 : 64);
+    memcpy(packet+40,body,n);
+    put16(packet+42,0);
+    put16(packet+42,checksum(src,dst,ICMP6,packet+40,n));
+    emit(dev,mac,packet,n+40);
 }
 
 static void solicit(net_dev_t *dev, const uint8_t *target, bool dad) {
@@ -100,7 +152,7 @@ static void solicit(net_dev_t *dev, const uint8_t *target, bool dad) {
     solicited_node(target,group);
     memcpy(body+8,target,16);
     memcpy(body+26,dev->mac_addr,6);
-    transmit(dev,dad ? unspecified : dev->ip6->addr,group,NULL,ICMP6,body,dad ? 24 : 32);
+    transmit_icmp(dev,dad ? unspecified : dev->ip6->addr,group,NULL,body,dad ? 24 : 32);
 }
 
 void ipv6_attach(net_dev_t *dev) {
@@ -134,6 +186,15 @@ void ipv6_poll(net_dev_t *dev) {
         iface->state=READY;
         klog(LOG_INFO,"IPv6: link-local ready on scope %u",iface->scope);
     }
+    if (iface->state==READY && iface->address_state==IP6_TENTATIVE) {
+        if (!iface->address_deadline) {
+            iface->address_deadline=now+SECOND;
+            solicit(dev,iface->address,true);
+        } else if (now>=iface->address_deadline) {
+            iface->address_state=IP6_READY;
+            klog(LOG_INFO,"IPv6: configured address ready on scope %u",iface->scope);
+        }
+    }
     for (unsigned i=0; i<NEIGHBORS; ++i) {
         neighbor_t *e = &iface->neighbors[i];
         if (!e->deadline || now<e->deadline) continue;
@@ -149,27 +210,134 @@ void ipv6_poll(net_dev_t *dev) {
     spinlock_release_irqrestore(&lock6,flags);
 }
 
-// A missing zone is unambiguous only if a single matching interface is ready.
-static net_dev_t *interface(uint32_t scope, const uint8_t *local) {
-    net_dev_t *match=NULL;
-    for (net_dev_t *d=network_devices; d; d=d->next) {
-        struct ipv6_if *iface = d->ip6;
-        if (!iface || !(d->flags & IFF_UP) || iface->state!=READY) continue;
-        if (scope && iface->scope!=scope) continue;
-        if (!same(local,unspecified) && !same(local,iface->addr)) continue;
-        if (match) return NULL;
-        match=d;
+/* A route change can invalidate a queued next hop. Resolved MAC mappings
+   still belong to the same link and remain usable until their expiry. */
+static void discard_pending(net_dev_t *dev, bool transit_only) {
+    for (unsigned i=0; i<NEIGHBORS; ++i) {
+        neighbor_t *e=&dev->ip6->neighbors[i];
+        if (!e->size || !e->deadline || (transit_only && !e->transit)) continue;
+        e->deadline=0;
+        e->size=0;
+        dev->tx_dropped++;
     }
-    return match;
+}
+
+static int configure_route(net_dev_t *dev, int request, struct ip6_config *cfg) {
+    struct ipv6_if *f=dev->ip6;
+    if (request==IP6_GET_ROUTE) {
+        if (cfg->slot>=IP6_ROUTE_SLOTS) return -EINVAL;
+        const route_t *r=&f->routes[cfg->slot];
+        cfg->prefix_len=r->bits;
+        memcpy(cfg->address,r->prefix,16);
+        memcpy(cfg->gateway,r->gateway,16);
+        return 0;
+    }
+    if (!cfg->prefix_len || cfg->prefix_len>128 || !routable(cfg->address)) return -EINVAL;
+    /* Require a network address. Silently rounding an entered host can
+       install a much wider route than the administrator intended. */
+    unsigned bits=cfg->prefix_len, bytes=bits/8;
+    if ((bits%8 && (cfg->address[bytes] & (0xff >> (bits%8)))) ||
+        memcmp(cfg->address+(bits+7)/8,unspecified,16-(bits+7)/8)) return -EINVAL;
+    if (request==IP6_SET_ROUTE &&
+        (!link_local(cfg->gateway) || same(cfg->gateway,f->addr))) return -EINVAL;
+    route_t *slot=NULL;
+    for (unsigned i=0; i<IP6_ROUTE_SLOTS; ++i) {
+        route_t *r=&f->routes[i];
+        if (r->bits==bits && same(r->prefix,cfg->address)) { slot=r; break; }
+        if (!r->bits && !slot) slot=r;
+    }
+    if (request==IP6_DEL_ROUTE) {
+        if (!slot || !slot->bits) return -ENOENT;
+        memset(slot,0,sizeof(*slot));
+    } else {
+        if (!slot) return -ENOBUFS;
+        slot->bits=bits;
+        memcpy(slot->prefix,cfg->address,16);
+        memcpy(slot->gateway,cfg->gateway,16);
+    }
+    discard_pending(dev,false);
+    return 0;
+}
+
+int ipv6_config(int request, struct ip6_config *cfg) {
+    uint64_t flags=spinlock_acquire_irqsave(&lock6);
+    int rc=-ENODEV;
+    if (request==IP6_SET_FORWARD) {
+        if (cfg->forwarding>1) { rc=-EINVAL; goto done; }
+        forwarding=cfg->forwarding;
+        if (!forwarding) {
+            for (net_dev_t *d=network_devices; d; d=d->next) {
+                if (d->ip6) discard_pending(d,true);
+            }
+        }
+        rc=0;
+        goto done;
+    }
+    for (net_dev_t *d=network_devices; d; d=d->next) {
+        struct ipv6_if *iface=d->ip6;
+        if (!iface || iface->scope!=cfg->scope) continue;
+        rc=0;
+        if (request==IP6_GET_CONFIG) {
+            memcpy(cfg->address,iface->address,16);
+            memcpy(cfg->gateway,iface->gateway,16);
+            memcpy(cfg->link_local,iface->addr,16);
+            cfg->prefix_len=iface->prefix_len;
+            cfg->address_state=iface->address_state;
+            cfg->link_state=iface->state;
+            cfg->forwarding=forwarding;
+        } else if (request==IP6_SET_ADDR) {
+            bool clear=same(cfg->address,unspecified) && !cfg->prefix_len;
+            if (!clear && (!routable(cfg->address) || !cfg->prefix_len || cfg->prefix_len>128)) {
+                rc=-EINVAL; break;
+            }
+            memcpy(iface->address,cfg->address,16);
+            iface->prefix_len=cfg->prefix_len;
+            iface->address_state=clear ? IP6_NONE : IP6_TENTATIVE;
+            iface->address_deadline=0;
+            memset(iface->neighbors,0,sizeof(iface->neighbors));
+        } else if (request==IP6_SET_VIA) {
+            if (!same(cfg->gateway,unspecified) &&
+                (!link_local(cfg->gateway) || same(cfg->gateway,iface->addr))) {
+                rc=-EINVAL; break;
+            }
+            memcpy(iface->gateway,cfg->gateway,16);
+            discard_pending(d,false);
+        } else if (request==IP6_GET_ROUTE || request==IP6_SET_ROUTE || request==IP6_DEL_ROUTE) {
+            rc=configure_route(d,request,cfg);
+        } else rc=-EINVAL;
+        break;
+    }
+done:
+    spinlock_release_irqrestore(&lock6,flags);
+    return rc;
+}
+
+/* Pick the longest matching route. An equal score across interfaces requires
+   an explicit scope or bound source address to choose an interface. */
+static net_dev_t *select_route(uint32_t scope, const uint8_t *from, const uint8_t *to) {
+    net_dev_t *best=NULL;
+    int score=-1;
+    for (net_dev_t *d=network_devices; d; d=d->next) {
+        struct ipv6_if *f=d->ip6;
+        if (!f || f->state!=READY || !(d->flags&IFF_UP) || (scope && f->scope!=scope)) continue;
+        if (!same(from,unspecified) && !local_addr(f,from)) continue;
+        if (link_local(from) && !link_local(to)) continue;
+        const uint8_t *hop;
+        int n=lookup(f,to,&hop);
+        if (n<0) continue;
+        if (n>score) { score=n; best=d; }
+        else if (n==score) best=NULL;
+    }
+    return best;
 }
 
 int ipv6_bind_addr(sockaddr_in6_t *addr) {
     const uint8_t *ip=addr->sin6_addr.s6_addr;
     addr->sin6_flowinfo=0;
     if (same(ip,unspecified) || same(ip,loop)) return addr->sin6_scope_id ? -EADDRNOTAVAIL : 0;
-    uint64_t flags = spinlock_acquire_irqsave(&lock6);
-    net_dev_t *dev=interface(addr->sin6_scope_id,ip);
-    if (dev) addr->sin6_scope_id=dev->ip6->scope;
+    uint64_t flags=spinlock_acquire_irqsave(&lock6);
+    net_dev_t *dev=select_route(addr->sin6_scope_id,ip,ip);
+    if (dev) addr->sin6_scope_id=link_local(ip) ? dev->ip6->scope : 0;
     spinlock_release_irqrestore(&lock6,flags);
     return dev ? 0 : -EADDRNOTAVAIL;
 }
@@ -184,58 +352,67 @@ int ipv6_route(sockaddr_in6_t *src, sockaddr_in6_t *dst, net_dev_t **out) {
         memcpy(from,loop,16);
         return 0;
     }
-    if (!link_local(to)) return -ENETUNREACH;
-    uint64_t flags = spinlock_acquire_irqsave(&lock6);
-    net_dev_t *dev=interface(dst->sin6_scope_id ? dst->sin6_scope_id : src->sin6_scope_id,from);
-    if (dev && src->sin6_scope_id && src->sin6_scope_id!=dev->ip6->scope) dev=NULL;
-    if (dev) {
-        memcpy(from,dev->ip6->addr,16);
-        src->sin6_scope_id=dst->sin6_scope_id=dev->ip6->scope;
-        if (!same(from,to)) *out=dev;
+    uint64_t flags=spinlock_acquire_irqsave(&lock6);
+    uint32_t scope=dst->sin6_scope_id ? dst->sin6_scope_id : src->sin6_scope_id;
+    net_dev_t *d=select_route(scope,from,to);
+    if (d && src->sin6_scope_id && d->ip6->scope!=src->sin6_scope_id) d=NULL;
+    if (d) {
+        if (same(from,unspecified)) memcpy(from,link_local(to) ? d->ip6->addr : d->ip6->address,16);
+        src->sin6_scope_id=link_local(from) ? d->ip6->scope : 0;
+        dst->sin6_scope_id=link_local(to) ? d->ip6->scope : 0;
+        if (!local_addr(d->ip6,to)) *out=d;
     }
     spinlock_release_irqrestore(&lock6,flags);
-    return dev ? 0 : -ENETUNREACH;
+    return d ? 0 : -ENETUNREACH;
 }
 
-int ipv6_udp_send(net_dev_t *dev, const sockaddr_in6_t *src, const sockaddr_in6_t *dst,
-                  const void *data, size_t len) {
-    if (len>IP6_PAYLOAD-8 || (dev->mtu && len+48>dev->mtu)) return -EMSGSIZE;
-    const uint8_t *to=dst->sin6_addr.s6_addr;
-    uint64_t flags=spinlock_acquire_irqsave(&lock6);
+/* Caller holds lock6. An unresolved gateway queues the original IP destination
+   and header, independently of the link-layer address being resolved. */
+static int deliver(net_dev_t *dev, const uint8_t *packet, size_t n, bool transit) {
+    const uint8_t *dst=packet+24;
+    const uint8_t *hop;
+    if (lookup(dev->ip6,dst,&hop)<0) return -ENETUNREACH;
+    if (n>IP6_MTU || (dev->mtu && n>dev->mtu)) return -EMSGSIZE;
     uint64_t now=timer_get_ticks();
     neighbor_t *entry=NULL;
-    bool cached=false;
-    int result=-ENOBUFS;
     for (unsigned i=0; i<NEIGHBORS; ++i) {
         neighbor_t *e=&dev->ip6->neighbors[i];
         if (!e->deadline || (!e->size && now>=e->deadline)) {
             if (!entry) entry=e;
-        } else if (same(e->ip,to)) {
-            if (e->size) { result=-EAGAIN; goto done; }
-            cached=true;
-            entry=e;
-            break;
+        } else if (same(e->ip,hop)) {
+            if (e->size) return -EAGAIN;
+            emit(dev,e->mac,packet,n);
+            return 0;
         }
     }
-    if (!entry) goto done;
-    uint8_t *udp=entry->udp;
+    if (!entry) return -ENOBUFS;
+    memcpy(entry->ip,hop,16);
+    memcpy(entry->packet,packet,n);
+    entry->size=n;
+    entry->transit=transit;
+    entry->deadline=now+SECOND;
+    entry->probes=1;
+    solicit(dev,hop,false);
+    return 0;
+}
+
+int ipv6_udp_send(net_dev_t *dev, const sockaddr_in6_t *src, const sockaddr_in6_t *dst,
+                  const void *data, size_t len) {
+    if (len>IP6_PAYLOAD-8) return -EMSGSIZE;
+    const uint8_t *from=src->sin6_addr.s6_addr, *to=dst->sin6_addr.s6_addr;
+    uint8_t packet[IP6_MTU], *udp=packet+40;
+    header(packet,from,to,IPPROTO_UDP,len+8,64);
     memcpy(udp,&src->sin6_port,2);
     memcpy(udp+2,&dst->sin6_port,2);
     put16(udp+4,len+8);
     put16(udp+6,0);
     memcpy(udp+8,data,len);
-    if (cached) transmit(dev,dev->ip6->addr,to,entry->mac,IPPROTO_UDP,udp,len+8);
-    else {
-        memcpy(entry->ip,to,16);
-        entry->size=len+8;
-        entry->deadline=now+SECOND;
-        entry->probes=1;
-        solicit(dev,to,false);
-    }
-    result=(int)len;
-done:
+    uint16_t sum=checksum(from,to,IPPROTO_UDP,udp,len+8);
+    put16(udp+6,sum ? sum : 0xffff);
+    uint64_t flags=spinlock_acquire_irqsave(&lock6);
+    int rc=local_addr(dev->ip6,from) ? deliver(dev,packet,48+len,false) : -EADDRNOTAVAIL;
     spinlock_release_irqrestore(&lock6,flags);
-    return result;
+    return rc ? rc : (int)len;
 }
 
 // Validate all options before changing address state or following a MAC.
@@ -261,30 +438,41 @@ static void nd_receive(net_dev_t *dev, const uint8_t *mac, const uint8_t *src,
     if (n<24 || body[1]) return;
     const uint8_t *target=body+8;
     bool ns=body[0]==NS, dad=same(src,unspecified), option;
-    if (!link_local(target) || (!link_local(src) && !(ns && dad))) return;
+    if ((!link_local(target) && !routable(target)) ||
+        (!link_local(src) && !routable(src) && !(ns && dad))) return;
     if (!nd_options(body+24,n-24,ns ? 1 : 2,mac,&option)) return;
+    bool link_target=same(target,iface->addr);
+    bool global_target=iface->address_state!=IP6_NONE && same(target,iface->address);
     if (ns) {
-        if (!same(target,iface->addr)) return;
+        if (!link_target && !global_target) return;
         uint8_t group[16];
         solicited_node(target,group);
         if (dad && (option || !same(dst,group))) return;
-        if (!dad && !same(dst,group) && !same(dst,iface->addr)) return;
+        if (!dad && !same(dst,group) && !same(dst,target)) return;
     } else {
-        if (!same(dst,iface->addr) && !same(dst,all_nodes)) return;
+        if (!local_addr(iface,dst) && !same(dst,all_nodes)) return;
         if (dst[0]==0xff && (body[4]&0x40)) return;
     }
-    if (iface->state==TENTATIVE && same(target,iface->addr) && (!ns || dad)) {
-        iface->state=DUPLICATE;
-        klog(LOG_WARN,"IPv6: duplicate link-local address on scope %u",iface->scope);
-        return;
+    if (!ns || dad) {
+        if (link_target && iface->state==TENTATIVE) {
+            iface->state=DUPLICATE;
+            klog(LOG_WARN,"IPv6: duplicate link-local address on scope %u",iface->scope);
+            return;
+        }
+        if (global_target && iface->address_state==IP6_TENTATIVE) {
+            iface->address_state=IP6_DUPLICATE;
+            klog(LOG_WARN,"IPv6: duplicate configured address on scope %u",iface->scope);
+            return;
+        }
     }
     if (iface->state!=READY) return;
     if (ns) {
+        if (global_target && iface->address_state!=IP6_READY) return;
         uint8_t reply[32]={NA,[24]=2,1};
-        reply[4]=dad ? 0x20 : 0x60; // Override and, for unicast replies, Solicited.
-        memcpy(reply+8,iface->addr,16);
+        reply[4]=(dad ? 0x20 : 0x60) | (forwarding ? 0x80 : 0);
+        memcpy(reply+8,target,16);
         memcpy(reply+26,dev->mac_addr,6);
-        transmit(dev,iface->addr,dad ? all_nodes : src,mac,ICMP6,reply,sizeof(reply));
+        transmit_icmp(dev,target,dad ? all_nodes : src,mac,reply,sizeof(reply));
         return;
     }
     // Accept only solicited responses to an outstanding multicast query.
@@ -294,10 +482,45 @@ static void nd_receive(net_dev_t *dev, const uint8_t *mac, const uint8_t *src,
         if (!e->deadline || !e->size || !same(target,e->ip)) continue;
         memcpy(e->mac,mac,6);
         e->deadline=timer_get_ticks()+30*SECOND;
-        transmit(dev,iface->addr,e->ip,e->mac,IPPROTO_UDP,e->udp,e->size);
+        emit(dev,e->mac,e->packet,e->size);
         e->size=0;
         return;
     }
+}
+
+/* Errors quote the original datagram and fit the minimum IPv6 MTU. */
+static void route_error(const uint8_t *ip, size_t n, unsigned type, unsigned mtu) {
+    static uint64_t next_error;
+    uint64_t now=timer_get_ticks();
+    if (now<next_error || (ip[6]==ICMP6 && (n<=40 || ip[40]<128))) return;
+    net_dev_t *back=select_route(0,unspecified,ip+8);
+    if (!back) return;
+    uint8_t packet[1280], *body=packet+40;
+    if (n>sizeof(packet)-48) n=sizeof(packet)-48;
+    memset(body,0,8);
+    body[0]=type;
+    if (type==2) { put16(body+4,mtu>>16); put16(body+6,mtu); }
+    memcpy(body+8,ip,n);
+    header(packet,back->ip6->address,ip+8,ICMP6,8+n,64);
+    put16(body+2,checksum(packet+8,packet+24,ICMP6,body,8+n));
+    next_error=now+SECOND/10;
+    deliver(back,packet,48+n,false);
+}
+
+static void forward_packet(net_dev_t *in, const uint8_t *ip, size_t n) {
+    if (!forwarding || !routable(ip+8) || !routable(ip+24)) return;
+    /* This router has no Hop-by-Hop option processor. */
+    if (!ip[6] || (ip[6]==ICMP6 && n>40 && ip[40]>=133 && ip[40]<=137)) return;
+    if (ip[7]<=1) { route_error(ip,n,3,0); return; }
+    net_dev_t *out=select_route(0,unspecified,ip+24);
+    if (!out) { route_error(ip,n,1,0); return; }
+    if (local_addr(out->ip6,ip+24)) return;
+    size_t mtu=out->mtu && out->mtu<IP6_MTU ? out->mtu : IP6_MTU;
+    if (n>mtu) { route_error(ip,n,2,mtu); return; }
+    uint8_t packet[IP6_MTU];
+    memcpy(packet,ip,n);
+    packet[7]--;
+    if (deliver(out,packet,n,true)) in->rx_dropped++;
 }
 
 void ipv6_receive(net_dev_t *dev, const uint8_t *frame, size_t size) {
@@ -305,35 +528,50 @@ void ipv6_receive(net_dev_t *dev, const uint8_t *frame, size_t size) {
     if (!iface || size<54 || !(dev->flags & IFF_UP)) return;
     const uint8_t *mac=frame+6, *ip=frame+14, *src=ip+8, *dst=ip+24, *body=ip+40;
     size_t n=get16(ip+4);
-    if ((ip[0]>>4)!=6 || !ip[7] || n<8 || n>IP6_PAYLOAD || n>size-54 ||
+    if ((ip[0]>>4)!=6 || !ip[7] || n>size-54 ||
         (mac[0]&1) || !memcmp(mac,dev->mac_addr,6) || !memcmp(mac,unspecified,6))
         return;
     if (dst[0]==0xff) {
         if (frame[0]!=0x33 || frame[1]!=0x33 || memcmp(frame+2,dst+12,4)) return;
-    } else if (!same(dst,iface->addr) || memcmp(frame,dev->mac_addr,6)) return;
-    if (ip[6]!=ICMP6 && ip[6]!=IPPROTO_UDP) return;
-    if (checksum(src,dst,ip[6],body,n)) { dev->rx_errors++; return; }
+    } else if (memcmp(frame,dev->mac_addr,6)) return;
 
     uint64_t flags=spinlock_acquire_irqsave(&lock6);
+    if (dst[0]!=0xff && !local_addr(iface,dst)) {
+        if (iface->state==READY) forward_packet(dev,ip,n+40);
+        goto done;
+    }
+    if (n<8 || n>IP6_PAYLOAD || (ip[6]!=ICMP6 && ip[6]!=IPPROTO_UDP)) goto done;
+    if (checksum(src,dst,ip[6],body,n)) { dev->rx_errors++; goto done; }
     if (ip[6]==ICMP6 && (body[0]==NS || body[0]==NA)) {
         if (ip[7]==255) nd_receive(dev,mac,src,dst,body,n);
-        spinlock_release_irqrestore(&lock6,flags);
-        return;
+        goto done;
     }
-    bool ready=iface->state==READY;
-    spinlock_release_irqrestore(&lock6,flags);
-    if (!ready || !link_local(src) || !same(dst,iface->addr) || same(src,dst)) return;
+    if (iface->state!=READY || !local_addr(iface,dst) || same(src,dst) ||
+        (!link_local(src) && !routable(src))) goto done;
     if (ip[6]==ICMP6 && body[0]==128 && !body[1]) {
-        uint8_t reply[IP6_PAYLOAD];
-        memcpy(reply,body,n);
-        reply[0]=129;
-        transmit(dev,dst,src,mac,ICMP6,reply,n);
+        uint8_t reply[IP6_MTU];
+        header(reply,dst,src,ICMP6,n,64);
+        memcpy(reply+40,body,n);
+        reply[40]=129;
+        put16(reply+42,0);
+        put16(reply+42,checksum(dst,src,ICMP6,reply+40,n));
+        if (link_local(src)) emit(dev,mac,reply,n+40);
+        else {
+            net_dev_t *out=select_route(0,dst,src);
+            if (out) deliver(out,reply,n+40,false);
+        }
     } else if (ip[6]==IPPROTO_UDP && get16(body+4)==n && get16(body+6) && get16(body+2)) {
-        sockaddr_in6_t from={.sin6_family=AF_INET6,.sin6_scope_id=iface->scope}, to=from;
+        sockaddr_in6_t from={.sin6_family=AF_INET6}, to=from;
+        from.sin6_scope_id=link_local(src) ? iface->scope : 0;
+        to.sin6_scope_id=link_local(dst) ? iface->scope : 0;
         memcpy(&from.sin6_addr,src,16);
         memcpy(&to.sin6_addr,dst,16);
         memcpy(&from.sin6_port,body,2);
         memcpy(&to.sin6_port,body+2,2);
+        spinlock_release_irqrestore(&lock6,flags);
         sock_udp6_receive(&from,&to,body+8,n-8);
+        return;
     }
+done:
+    spinlock_release_irqrestore(&lock6,flags);
 }

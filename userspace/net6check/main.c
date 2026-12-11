@@ -1,15 +1,16 @@
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ip6_config.h>
 
 #define CHECK(test) do { if (!(test)) { \
     printf("NET6CHECK: FAIL line %d errno=%d\n", __LINE__, errno); return 1; \
 } } while (0)
 
 // Exercise the real network card against the isolated tests/test_ipv6.py peer.
-static int wire(void) {
-    struct sockaddr_in6 host = {.sin6_family=AF_INET6, .sin6_scope_id=1,
+static int wire(const char *remote) {
+    struct sockaddr_in6 host = {.sin6_family=AF_INET6, .sin6_scope_id=remote ? 0u : 1u,
                                 .sin6_port=htons(4242)};
-    CHECK(inet_pton(AF_INET6,"fe80::2",&host.sin6_addr)==1);
+    CHECK(inet_pton(AF_INET6,remote ? remote : "fe80::2",&host.sin6_addr)==1);
     int fd = socket(AF_INET6,SOCK_DGRAM,0);
     CHECK(fd>=0);
     struct sockaddr_in6 peer=host, local={0};
@@ -18,8 +19,8 @@ static int wire(void) {
     CHECK(!connect(fd,&host,sizeof(host)));
     socklen_t len=sizeof(peer);
     CHECK(!getpeername(fd,&peer,&len) && len==sizeof(host) && !memcmp(&peer,&host,len));
-    CHECK(!getsockname(fd,&local,&len) && local.sin6_port && local.sin6_scope_id==1 &&
-          local.sin6_addr.s6_addr[0]==0xfe && local.sin6_addr.s6_addr[1]==0x80);
+    CHECK(!getsockname(fd,&local,&len) && local.sin6_port && local.sin6_scope_id==host.sin6_scope_id &&
+          (remote ? local.sin6_addr.s6_addr[0]!=0xfe : local.sin6_addr.s6_addr[0]==0xfe));
     char payload[1453]={0};
     CHECK(send(fd,payload,sizeof(payload),0)<0 && errno==EMSGSIZE);
     CHECK(send(fd,"kyro6",5,0)==5);
@@ -29,12 +30,14 @@ static int wire(void) {
     CHECK(len==sizeof(host) && !memcmp(&peer,&host,len));
     CHECK(send(fd,"ack6",4,0)==4);
     close(fd);
-    print("NET6CHECK: PASS link-local UDP through Ethernet\n");
+    print(remote ? "NET6CHECK: PASS routed UDP through gateway\n" :
+                   "NET6CHECK: PASS link-local UDP through Ethernet\n");
     return 0;
 }
 
 int main(int argc, char **argv) {
-    if (argc==2 && !strcmp(argv[1],"wire")) return wire();
+    if (argc==2 && !strcmp(argv[1],"wire")) return wire(NULL);
+    if (argc==3 && !strcmp(argv[1],"route")) return wire(argv[2]);
     char text[INET6_ADDRSTRLEN], payload[10];
     struct in6_addr binary = IN6ADDR_ANY_INIT;
     CHECK(inet_pton(AF_INET6, "2001:0DB8:0:0:0:0:1:2", &binary) == 1);
@@ -50,6 +53,10 @@ int main(int argc, char **argv) {
     int tx = socket(AF_INET6,SOCK_DGRAM,IPPROTO_UDP);
     int other = socket(AF_INET,SOCK_DGRAM,0);
     CHECK(rx >= 0 && tx >= 0 && other >= 0);
+    if (geteuid()) {
+        struct ip6_config config={.forwarding=1};
+        CHECK(ioctl(tx,IP6_SET_FORWARD,&config)==-1 && errno==EPERM);
+    }
     struct sockaddr_in6 addr = {.sin6_family=AF_INET6, .sin6_addr=IN6ADDR_LOOPBACK_INIT};
     struct sockaddr_in6 peer = {0}, local = {0};
     socklen_t len = sizeof(addr);
@@ -59,7 +66,7 @@ int main(int argc, char **argv) {
     struct sockaddr_in ipv4 = {.sin_family=AF_INET, .sin_port=addr.sin6_port, .sin_addr=0x7f000001};
     CHECK(!bind(other,&ipv4,sizeof(ipv4)));
     peer = addr;
-    peer.sin6_addr.s6_addr[0] = 0x20;
+    peer.sin6_addr.s6_addr[0] = 0xff;
     CHECK(sendto(tx,"x",1,0,&peer,sizeof(peer)) < 0 && errno == ENETUNREACH);
     CHECK(!connect(tx,&addr,sizeof(addr)));
     CHECK(!getpeername(tx,&peer,&len) && len == sizeof(peer) && !memcmp(&addr,&peer,len));
