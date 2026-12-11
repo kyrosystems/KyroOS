@@ -16,7 +16,7 @@ bool kyrovk_point(unsigned x, unsigned y, uint32_t color);
 bool kyrovk_rect(int x, int y, int right, int bottom, uint32_t color);
 bool kyrovk_enqueue(const VkVertex3D *a, const VkVertex3D *b, const VkVertex3D *c,
                     uint32_t *depth, bool normalized);
-void kyrovk_finish(uint32_t *buffer);
+bool kyrovk_finish(uint32_t *buffer);
 int gfx_platform_present(void);
 void kyrovk_present(void);
 void kyrovk_triangle(const VkVertex3D *a, const VkVertex3D *b, const VkVertex3D *c,

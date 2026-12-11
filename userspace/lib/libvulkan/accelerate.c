@@ -165,8 +165,8 @@ bool kyrovk_enqueue(const VkVertex3D *a, const VkVertex3D *b, const VkVertex3D *
     return true;
 }
 
-void kyrovk_finish(uint32_t *buffer) {
-    if (!recording) return;
+bool kyrovk_finish(uint32_t *buffer) {
+    if (!recording) return false;
     kg_request r = {frame,draws,vertices};
     long rc = control(DISPLAY_GPU_SUBMIT,&r,0);
     if (!rc) {
@@ -176,7 +176,7 @@ void kyrovk_finish(uint32_t *buffer) {
             if (!rc) {
                 recording = false;
                 if (++completed == 1) print("KyroVK: first GPU frame complete\n");
-                return;
+                return true;
             }
             if (rc != -EAGAIN) break;
             for (int i=0;i<64;i++) __asm__ volatile("pause");
@@ -187,4 +187,5 @@ void kyrovk_finish(uint32_t *buffer) {
         print("KyroVK: GPU submission failed, continuing on CPU\n");
     }
     kyrovk_cpu();
+    return false;
 }

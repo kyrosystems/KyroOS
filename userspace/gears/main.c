@@ -57,8 +57,14 @@ static void draw(const gear *g, float x, float y, float angle, float r, float b,
     glEnd();
 }
 
+#ifdef KYRO_MESA_SOFTPIPE
+int osmesa_check(void);
+#endif
+
 int main(int argc, char **argv) {
-#ifndef KYRO_MESA_SOFTPIPE
+#ifdef KYRO_MESA_SOFTPIPE
+    if (argc == 2 && !strcmp(argv[1], "--check-gl")) return osmesa_check();
+#else
     if (argc > 1 && !strcmp(argv[1], "--gallium")) {
         argv[1] = "galliumgears";
         execve("/bin/galliumgears", argv+1, environ);
@@ -89,6 +95,9 @@ int main(int argc, char **argv) {
         print("gears: framebuffer or depth buffer unavailable\n");
         return 1;
     }
+#ifndef KYRO_MESA_SOFTPIPE
+    gfx_discard_after_swap(true);
+#endif
     unsigned w = gfx_get_width(), h = gfx_get_height();
     glViewport(0, 0, w, h);
     glMatrixMode(GL_PROJECTION);
@@ -113,6 +122,7 @@ int main(int argc, char **argv) {
             if (ev.type == GFX_EVENT_KEY_DOWN &&
                 (ev.data1 == 'q' || ev.data1 == 'Q' || ev.data1 == 27 || ev.data1 == 3)) {
                 glClear(GL_COLOR_BUFFER_BIT);
+                glFlush();
                 glSwapBuffers();
                 print("\033[2J\033[Hgears: stopped\n");
                 return 0;

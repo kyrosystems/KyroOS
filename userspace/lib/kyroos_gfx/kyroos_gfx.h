@@ -48,6 +48,9 @@ void gfx_set_clip(int x0, int y0, int x1, int y1);
 void gfx_reset_clip(void);
 bool gfx_is_clipped(int x, int y);
 void gfx_flip(void);
+/* Opt in when every frame starts with a full clear. A hardware swap may
+ * discard the old backbuffer. The default retains it for incremental drawing. */
+void gfx_discard_after_swap(bool discard);
 int gfx_poll_event(gfx_event_t* event);
 uint32_t gfx_get_width(void);
 uint32_t gfx_get_height(void);

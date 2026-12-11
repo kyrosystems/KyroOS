@@ -2,10 +2,45 @@
 #include <kyrovk.h>
 #include <procinfo.h>
 #include <display.h>
+#include <kyroos_gfx.h>
+
+/* Read the live scanout after a complete present. Cover both retained frames
+ * and a discarded frame followed by an explicit software fallback. */
+static int check_swaps(void) {
+    user_fb_info_t scanout;
+    if (gfx_init() || gfx_get_fb_info(&scanout) || scanout.width < 8 || scanout.height < 8) {
+        print("GPU swap check requires a fullscreen framebuffer\n");
+        return 1;
+    }
+    const uint32_t background = 0xff123456, foreground = 0xffab3759;
+    const unsigned inside = 3 * (scanout.pitch / 4) + 3;
+    volatile const uint32_t *display = scanout.buffer;
+    unsigned completed = kyrovk_completed();
+    bool hardware = kyrovk_gpu() != NULL;
+    for (unsigned discard = 0; discard < 2; discard++) {
+        gfx_discard_after_swap(discard);
+        gfx_clear(background);
+        gfx_draw_rect(2, 2, 4, 4, foreground);
+        gfx_flip();
+        if (display[0] != background || display[inside] != foreground ||
+            (!discard && gfx_get_buffer()[inside] != foreground)) goto failed;
+    }
+    if (hardware && kyrovk_completed() != completed + 2) goto failed;
+    gfx_clear(background);
+    gfx_get_buffer()[inside] = foreground;
+    gfx_flip();
+    if (display[0] != background || display[inside] != foreground) goto failed;
+    print("GPU swap check passed: retained, discard, CPU fallback\n");
+    return 0;
+failed:
+    print("GPU swap check failed\n");
+    return 1;
+}
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--check-swap")) return check_swaps();
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        print("Usage: gpuinfo [--help]\n");
+        print("Usage: gpuinfo [--check-swap | --help]\n");
         print("Display hardware GPU vendor, device model, VRAM aperture, and display resolution.\n");
         print_flush();
         return 0;

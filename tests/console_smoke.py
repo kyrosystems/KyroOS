@@ -320,6 +320,9 @@ def run(args, disk=None, phase='live'):
                 print(json.dumps(stats))
                 (out/'timings.json').write_text(json.dumps(stats,indent=2)+'\n')
             return
+        if args.gpu:
+            enter('gpuinfo --check-swap')
+            wait_log('GPU swap check passed: retained, discard, CPU fallback', 8)
         if args.stable:
             wait_log('DHCP: BOUND!')
             enter('wget https://github.com/robots.txt')

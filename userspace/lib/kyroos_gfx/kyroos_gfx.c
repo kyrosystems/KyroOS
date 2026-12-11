@@ -14,6 +14,7 @@ static user_fb_info_t fb_info;
 static uint32_t *backbuffer = NULL;
 static size_t backbuffer_size = 0;
 static bool window_surface = false;
+static bool discard_after_swap;
 
 static long raw_syscall(long number, long arg1, long arg2, long arg3) {
     register long r_num __asm__("rax") = number;
@@ -34,6 +35,7 @@ int gfx_compositor_init(void) {
 
 int gfx_init(void) {
     kyrovk_cpu();
+    discard_after_swap = false;
     raw_syscall(SYS_DISPLAY_CTL, DISPLAY_REGISTER, 0, 0);
     display_surface_info_t surface;
     if (raw_syscall(SYS_DISPLAY_CTL, DISPLAY_CREATE, (long)&surface, 0) == 0) {
@@ -188,8 +190,14 @@ void gfx_flip(void) {
     kyrovk_present();
 }
 
+void gfx_discard_after_swap(bool discard) {
+    discard_after_swap = discard;
+}
+
 int gfx_platform_present(void) {
-    kyrovk_finish(backbuffer);
+    bool direct = discard_after_swap && !window_surface && fb_info.buffer;
+    if (kyrovk_finish(direct ? fb_info.buffer : backbuffer) && direct)
+        return 0;
     if (window_surface)
         return (int)raw_syscall(SYS_DISPLAY_CTL, DISPLAY_PRESENT, (long)backbuffer, 0);
     if (!fb_info.buffer || !backbuffer) return -1;
