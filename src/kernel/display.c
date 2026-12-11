@@ -31,6 +31,11 @@ long display_control(uint64_t op, void *data, uint64_t arg) {
     thread_t *self = get_current_thread();
     if (!self) return -EINVAL;
     if (op == DISPLAY_GPU_INFO) return kg_control(op, data, arg);
+    if (op == DISPLAY_MODE_INFO) {
+        display_mode_t info;
+        video_mode_info(&info);
+        return copy_to_user(data, &info, sizeof(info));
+    }
     if (op == DISPLAY_GPU_SUBMIT || op == DISPLAY_GPU_READ) {
         if (server != self && !find(self, 0)) return -EPERM;
         return kg_control(op, data, arg);
@@ -76,14 +81,12 @@ long display_control(uint64_t op, void *data, uint64_t arg) {
         return 0;
     }
     if (server != self) return -EPERM;
-    if (op == DISPLAY_MODE_INFO || op == DISPLAY_MODE) {
+    if (op == DISPLAY_MODE) {
         if (validate_user_write(data, sizeof(display_mode_t))) return -EFAULT;
         display_mode_t info;
         memcpy(&info, data, sizeof(info));
-        if (op == DISPLAY_MODE) {
-            int rc = video_set_mode(info.width, info.height);
-            if (rc) return rc;
-        }
+        int rc = video_set_mode(info.width, info.height);
+        if (rc) return rc;
         video_mode_info(&info);
         memcpy(data, &info, sizeof(info));
         return 0;

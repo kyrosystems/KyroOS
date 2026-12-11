@@ -77,7 +77,10 @@ static bool blit(bool copy, unsigned x, unsigned src, unsigned dst, unsigned w,
     spinlock_release_irqrestore(&engine_lock, flags);
     return ok;
 }
-bool ati2d_clear(uint32_t color) { return blit(false, 0, 0, 0, width, height, color); }
+bool ati2d_fill_rows(uint32_t y, uint32_t rows, uint32_t color) {
+    return blit(false, 0, 0, y, width, rows, color);
+}
+bool ati2d_clear(uint32_t color) { return ati2d_fill_rows(0, height, color); }
 bool ati2d_scroll(uint32_t src_y, uint32_t dst_y, uint32_t rows) {
     return blit(true, 0, src_y, dst_y, width, rows, 0);
 }

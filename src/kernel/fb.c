@@ -107,11 +107,20 @@ void fb_draw_bitmap(int x, int y, const uint32_t *data, int w, int h) {
 }
 
 void fb_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
-  for (uint32_t i = 0; i < h; i++) {
-    for (uint32_t j = 0; j < w; j++) {
-      fb_set_pixel(x + j, y + i, color);
-    }
-  }
+  if (!back_buffer_ready || x >= current_fb.width || y >= current_fb.height) return;
+  if (w > current_fb.width - x) w = current_fb.width - x;
+  if (h > current_fb.height - y) h = current_fb.height - y;
+  if (!w || !h) return;
+  uint32_t stride = current_fb.pitch / 4;
+  uint32_t *row = back_buffer + y * stride + x;
+  for (uint32_t i = 0; i < h; i++, row += stride)
+    for (uint32_t j = 0; j < w; j++) row[j] = color;
+
+  /* A complete row erase after a hardware scroll can go straight to VRAM.
+   * If there are earlier pending writes the normal flush preserves their order. */
+  if (w == current_fb.width && !dirty_valid && !clear_pending && !graphics_owner &&
+      ati2d_active() && ati2d_fill_rows(y, h, color)) return;
+  fb_mark_dirty(y, y+h);
 }
 
 extern uint8_t font_bitmap[256][16];

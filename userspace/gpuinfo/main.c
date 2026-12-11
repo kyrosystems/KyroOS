@@ -1,6 +1,7 @@
 #include <kyroolib.h>
 #include <kyrovk.h>
 #include <procinfo.h>
+#include <display.h>
 
 int main(int argc, char **argv) {
     if (argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
@@ -27,6 +28,10 @@ int main(int argc, char **argv) {
     printf("  \033[1;33mGPU Model\033[0m     : %s\n", info.model_name[0] ? info.model_name : "Unknown Display Device");
     printf("  \033[1;33mPCI Location\033[0m  : %02x:%02x.%x (Vendor: 0x%04x, Device: 0x%04x)\n",
            info.bus, info.slot, info.func, info.vendor_id, info.device_id);
+
+    display_mode_t mode;
+    if ((long)_syscall6(SYS_DISPLAY_CTL, DISPLAY_MODE_INFO, (uintptr_t)&mode, 0, 0, 0, 0) == 0)
+        printf("  Console driver: %s\n", mode.driver);
 
     const kg_info *gpu = kyrovk_gpu();
     if (gpu) printf("  Renderer      : KyroVK host Vulkan / %s (%04x:%04x)\n",

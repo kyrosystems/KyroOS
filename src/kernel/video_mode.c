@@ -1,6 +1,7 @@
 #include "pci.h"
 #include "port_io.h"
 #include "fb.h"
+#include "ati2d.h"
 #include "log.h"
 #include "vmm.h"
 #include "display.h"
@@ -45,6 +46,10 @@ int video_mode_info(display_mode_t *info) {
     memset(info, 0, sizeof(*info));
     info->width = fb->width; info->height = fb->height;
     info->capacity = fb_mode_capacity();
+    if (ati2d_active()) {
+        strcpy(info->driver, "ATI native 2D (fixed mode)");
+        return 0;
+    }
     int rc = detect();
     strcpy(info->driver, rc ? "Limine framebuffer (fixed)" : adapter == 1 ? "VMware SVGA II (CPU)" : "Bochs VBE (CPU)");
     info->supported = rc == 0;

@@ -63,6 +63,7 @@ def capture(iso, work, model, kvm):
             wait(('RV100' if model == 'rv100' else 'Rage128') + VERIFIED)
         else:
             assert VERIFIED not in log.read_text()
+        enter('gpuinfo', 'Console driver: '+('ATI native 2D' if model else 'Bochs VBE'))
         enter('clear', 'user@kyroos')
         blank = screen('clear')
         enter('cat /etc/flowcheck.sh', 'user@kyroos')
