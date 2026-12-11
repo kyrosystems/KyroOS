@@ -4,7 +4,7 @@ Boot with `make run` using E1000 and QEMU user networking. Wait for `DHCP: BOUND
 
 `posixcheck` exercises TCP listen, connect, accept and exchange plus UDP loopback. The native ABI currently takes IPv4 addresses in host order (`0x7f000001` for loopback) and ports in network order via `htons`. Each UDP socket holds up to 16 datagrams totaling at most 4096 bytes. A short receive discards the rest of that datagram.
 
-If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. IPv6 routing beyond the local link, TCP loss recovery and half-close handling remain incomplete. The [TLS client](tls_https_status.md) verifies X.509 certificates with ISRG Root X1 and X2 as trust anchors.
+If DHCP fails, inspect the emulated NIC and [kernel networking](../src/kernel/net.c). If loopback works but downloads fail, check the host listener and address before DNS. The tests use numeric addresses. IPv6 routing beyond the local link, TCP loss recovery and half-close handling remain incomplete. The [TLS client](tls_https_status.md) verifies X.509 certificates against three embedded roots in build 1859. The HTTPS guide lists the anchors and explains how to verify their fingerprints.
 
 ## IPv6 UDP loopback
 

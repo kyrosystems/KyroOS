@@ -1,6 +1,6 @@
 # HTTPS server authentication
 
-In build 1854 the [TLS 1.3 client](../userspace/lib/libtls/tls13.c) authenticates servers for curl, wget and KPM downloads. Wait for DHCP, check UTC with `date`, then run `kpm update` as root. The catalog still requires its pinned SHA-256. On mismatch check the release and obtain any replacement digest through an independent trusted channel.
+Since build 1854 the [TLS 1.3 client](../userspace/lib/libtls/tls13.c) authenticates servers for curl, wget and KPM downloads. Wait for DHCP, check UTC with `date`, then run `kpm update` as root. The catalog still requires its pinned SHA-256. On mismatch check the release and obtain any replacement digest through an independent trusted channel.
 
 ## Handshake checks
 
@@ -10,7 +10,9 @@ The client checks the version, echoed session ID, X25519 share, message sequence
 
 ## Configuring trust in an image
 
-By default the only anchors are [ISRG Root X1 and X2](https://letsencrypt.org/certificates/). Sites using other roots may work in a host browser and fail in KyroOS. Incorrect VM time, missing intermediates and unsupported signatures can also cause failure. Inspect the chain and the local anchor on the host with
+Build 1859 trusts three public roots. ISRG Root X1 and X2 cover Let’s Encrypt chains. The added Sectigo Public Server Authentication Root E46 validates the E36 chain presented by `github.com` on 11 December 2026. Its DER SHA-256 is `c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383`. The bundled certificate matches the server-authentication anchor in Mozilla NSS 3.135 byte for byte. [ISRG certificates](https://letsencrypt.org/certificates/) · [Sectigo hierarchy](https://www.sectigo.com/knowledge-base/detail/Sectigo-new-Public-Roots-and-Issuing-CAs-Hierarchy) · [NSS trust records](https://hg.mozilla.org/projects/nss/file/NSS_3_135_RTM/lib/ckfw/builtins/certdata.txt)
+
+Sites using other roots may work in a host browser and fail in KyroOS. Incorrect VM time, missing intermediates and unsupported signatures can also cause failure. Inspect the chain and the local anchor on the host with
 
 ```sh
 openssl s_client -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com -showcerts </dev/null
@@ -37,5 +39,5 @@ Run `make all`, boot the new image and rebuild existing static applications afte
 
 - `python3 tests/test_tls.py` builds the client with an isolated ephemeral root. It tests OpenSSL, wrong names, dates, SAN, usage, blocked keys, self-signed chains and tampered signatures and transcripts. Install a C compiler and Python with ssl and cryptography.
 - `python3 tests/test_utc.py` tests calendar conversion, leap years and the 2038 boundary.
-- `python3 tests/console_smoke.py --stable --kvm` connects to GitHub and checks catalog refresh from the guest.
+- `python3 tests/console_smoke.py --stable --kvm` downloads `https://github.com/robots.txt` from the guest and checks package installation and catalog refresh through the stable registry.
 - `python3 tests/console_smoke.py --tls-clock --kvm` starts a disposable VM in 2010. Expect TCP connection followed by TLS rejection before saving a file. The host clock is unchanged.

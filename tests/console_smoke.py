@@ -312,6 +312,8 @@ def run(args, disk=None, phase='live'):
             return
         if args.stable:
             wait_log('DHCP: BOUND!')
+            enter('wget https://github.com/robots.txt')
+            wait_log("wget: Saved 'robots.txt' (",65)
             enter('kpm source')
             wait_log('stable https://raw.githubusercontent.com/',5)
             enter('kpm search script')
@@ -328,7 +330,7 @@ def run(args, disk=None, phase='live'):
             wait_log('SCRIPT: loop ok',8)
             enter('kpm update')
             wait_log('kpm: indexed kyro-script-demo',65)
-            print('PASS preinstalled stable catalog, installation before update, execution and refresh')
+            print('PASS github.com HTTPS download, preinstalled stable catalog, installation before update, execution and refresh')
             return
         if phase == 'install':
             enter('installer --device /dev/vda --yes')

@@ -34,7 +34,7 @@ libs: $(LIB_OBJS)
 sdk-objects:
 	@echo $(LIB_OBJS)
 
-TLS_ROOTS := $(MBED_DIR)/roots/isrg1.der $(MBED_DIR)/roots/isrg2.der
+TLS_ROOTS := $(MBED_DIR)/roots/isrg1.der $(MBED_DIR)/roots/isrg2.der $(MBED_DIR)/roots/sectigo-e46.der
 ../build/tls/trust_roots.h: Makefile ../tools/tls_roots.py $(MBED_DIR)/distrust.sha256 $(TLS_ROOTS)
 	@python3 ../tools/tls_roots.py $@ $(MBED_DIR)/distrust.sha256 $(TLS_ROOTS)
 

@@ -24,6 +24,8 @@ The [gunzip port](ports/gunzip/README.md) includes Mark Adler's puff 2.3 from zl
 
 The two [ISRG trust anchors](https://letsencrypt.org/certificates/) are public DER certificates. SHA-256 of [Root X1](https://letsencrypt.org/certs/isrgrootx1.der) is `96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6` and [Root X2](https://letsencrypt.org/certs/isrg-root-x2.der) is `69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470`.
 
+The bundled Sectigo Public Server Authentication Root E46 is the 574-byte self-signed DER certificate. Its SHA-256 is `c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383`. The certificate was compared byte for byte with NSS 3.135, which marks it as a trusted delegator for TLS server authentication. [Sectigo hierarchy and DER download](https://www.sectigo.com/knowledge-base/detail/Sectigo-new-Public-Roots-and-Issuing-CAs-Hierarchy) · [Mozilla NSS trust records](https://hg.mozilla.org/projects/nss/file/NSS_3_135_RTM/lib/ckfw/builtins/certdata.txt)
+
 ## musl UTC conversion
 
 [utc.c](userspace/lib/libc/utc.c) adapts [musl 1.2.5 __secs_to_tm](https://git.musl-libc.org/cgit/musl/tree/src/time/__secs_to_tm.c?h=v1.2.5) with the MIT notice preserved, native clock access and UTC wrappers.

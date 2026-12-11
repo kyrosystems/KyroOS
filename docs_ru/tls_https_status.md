@@ -1,6 +1,6 @@
 # HTTPS и доверие к серверу
 
-В сборке 1854 [клиент TLS 1.3](../userspace/lib/libtls/tls13.c) в curl, wget и загрузках KPM проверяет подлинность сервера. Для первого теста дождись DHCP, проверь время командой `date` и выполни `kpm update` под root. Каталог по-прежнему проверяется по закреплённому SHA-256. При несовпадении суммы проверь версию и получи новый хеш через независимый доверенный канал.
+Начиная со сборки 1854 [клиент TLS 1.3](../userspace/lib/libtls/tls13.c) в curl, wget и загрузках KPM проверяет подлинность сервера. Для первого теста дождись DHCP, проверь время командой `date` и выполни `kpm update` под root. Каталог по-прежнему проверяется по закреплённому SHA-256. При несовпадении суммы проверь версию и получи новый хеш через независимый доверенный канал.
 
 ## Как проходит проверка
 
@@ -10,7 +10,9 @@
 
 ## Настройка доверия в образе
 
-По умолчанию в сборку входят только [ISRG Root X1 и X2](https://letsencrypt.org/certificates/). Сайт с другой цепочкой может работать в браузере хоста и получить отказ в KyroOS. Перенос времени ВМ, неполная цепочка и неподдерживаемая подпись тоже приводят к отказу. Для проверки на хосте выполни
+Сборка 1859 доверяет трём публичным корням. ISRG Root X1 и X2 покрывают цепочки Let’s Encrypt. Новый корень Sectigo Public Server Authentication Root E46 подтверждает цепочку с промежуточным центром E36, которую `github.com` предъявлял 11 декабря 2026 года. SHA-256 корня в формате DER равен `c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383`. Сертификат побайтово совпадает с записью Mozilla NSS 3.135, разрешённой для проверки TLS-серверов. [Сертификаты ISRG](https://letsencrypt.org/certificates/) · [Иерархия Sectigo](https://www.sectigo.com/knowledge-base/detail/Sectigo-new-Public-Roots-and-Issuing-CAs-Hierarchy) · [Реестр доверия NSS](https://hg.mozilla.org/projects/nss/file/NSS_3_135_RTM/lib/ckfw/builtins/certdata.txt)
+
+Сайт с другой цепочкой может работать в браузере хоста и получить отказ в KyroOS. Перенос времени ВМ, неполная цепочка и неподдерживаемая подпись тоже приводят к отказу. Для проверки на хосте выполни
 
 ```sh
 openssl s_client -connect raw.githubusercontent.com:443 -servername raw.githubusercontent.com -showcerts </dev/null
@@ -37,5 +39,5 @@ openssl x509 -in certificate.pem -pubkey -noout | openssl pkey -pubin -outform D
 
 - `python3 tests/test_tls.py` собирает клиент с отдельным одноразовым корнем и проверяет OpenSSL, неверный домен, срок, SAN, назначение ключей, заблокированный ключ, самоподписанную цепочку, подмену подписи и хеша обмена. Нужны компилятор C, Python с ssl и cryptography.
 - `python3 tests/test_utc.py` сверяет календарные вычисления, включая високосные годы и границу 2038 года.
-- `python3 tests/console_smoke.py --stable --kvm` проверяет реальное соединение с GitHub и обновление каталога в госте.
+- `python3 tests/console_smoke.py --stable --kvm` загружает `https://github.com/robots.txt` из гостя, проверяет установку пакетов и обновляет каталог stable.
 - `python3 tests/console_smoke.py --tls-clock --kvm` запускает отдельную ВМ с датой 2010 года. После подключения TCP ожидается отказ TLS до сохранения файла. Часы хоста не меняются.
