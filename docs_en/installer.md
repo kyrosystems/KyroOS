@@ -10,7 +10,7 @@
 4. Wait for `installed successfully!` and run `poweroff`. On subsequent boots omit `-cdrom "$ISO" -boot d` from the QEMU command. Sign in as `kyro` using the password you chose.
 
 ```sh
-ISO=KyroOS-26.11.14-1859.iso
+ISO=KyroOS-26.11.14-1860.iso
 test ! -e kyro-test.raw && qemu-img create -f raw kyro-test.raw 128M
 # Continue only after successfully creating a fresh file.
 qemu-system-x86_64 -machine pc -m 512M -serial stdio \

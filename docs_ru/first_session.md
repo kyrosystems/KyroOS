@@ -4,6 +4,8 @@
 
 Используй систему x86-64 с GNU Make, GCC, GNU ld, NASM, Python 3, xorriso и QEMU x86-64 с SDL. Команды установки пакетов зависят от дистрибутива. Проверь `command -v make gcc ld nasm python3 xorriso qemu-system-x86_64`. Для сборки ядра по умолчанию вызывается `x86_64-linux-gnu-gcc`. Если доступен только обычный GCC для x86-64, добавь `TOOLCHAIN_PREFIX=` к команде сборки.
 
+Для сборки Bash и Mesa нужны patch, tar, gzip и xz. При первой сборке загружаются исходники фиксированных версий с проверкой хешей. Для автономной сборки скопируй заполненный кэш исходников на машину сборки и укажи этот каталог в `KYRO_DISTFILES`. По умолчанию используется `~/.cache/kyroos/distfiles`. Состав кэша указан в рецептах [Bash](../ports/bash/README.md) и [Mesa](../ports/mesa/README.md).
+
 ```sh
 git clone --branch dev https://github.com/kyrosystems/KyroOS.git
 cd KyroOS

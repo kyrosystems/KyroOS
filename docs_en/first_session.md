@@ -4,6 +4,8 @@
 
 Use an x86-64 system with GNU Make, GCC, GNU ld, NASM, Python 3, xorriso and QEMU x86-64 with SDL. Check `command -v make gcc ld nasm python3 xorriso qemu-system-x86_64`. The default kernel compiler is `x86_64-linux-gnu-gcc`. If your native x86-64 GCC is simply called gcc, add `TOOLCHAIN_PREFIX=` to the build.
 
+The Bash and Mesa ports use patch, tar, gzip and xz. The first build downloads and checks pinned sources. To build offline, copy the populated source cache to the build host and point `KYRO_DISTFILES` at that directory. The default cache is `~/.cache/kyroos/distfiles`. See the [Bash recipe](../ports/bash/README.md) and [Mesa recipe](../ports/mesa/README.md) for the inputs.
+
 ```sh
 git clone --branch dev https://github.com/kyrosystems/KyroOS.git
 cd KyroOS

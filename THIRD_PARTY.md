@@ -29,3 +29,9 @@ The bundled Sectigo Public Server Authentication Root E46 is the 574-byte self-s
 ## musl UTC conversion
 
 [utc.c](userspace/lib/libc/utc.c) adapts [musl 1.2.5 __secs_to_tm](https://git.musl-libc.org/cgit/musl/tree/src/time/__secs_to_tm.c?h=v1.2.5) with the MIT notice preserved, native clock access and UTC wrappers.
+
+## GNU Bash and Mesa Gallium
+
+GNU Bash 5.3.20 and GNU Readline are distributed under GPLv3 or later. The image carries the GNU and musl notices in /etc/bash-licenses. The [build recipe](ports/bash/README.md) identifies the source archive, official patches, private musl adaptation and scripts used to compile the static executable.
+
+Mesa 10.6.9 Gallium softpipe uses the upstream Mesa licenses and selected components from musl 1.2.5. The [Mesa recipe](ports/mesa/README.md) lists the exact archives, hashes and target changes. The image includes the notices in /etc/mesa-licenses.

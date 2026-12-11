@@ -6,17 +6,17 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 |---|---|---|
 | Process creation | `fork` with copy on write, `execve`, `waitpid`, `getpid`, `getppid` | No complete job control, process groups or stopped-child reports. Native spawn remains separate. |
 | Arguments | `argv`, `environ`, `getenv`, `setenv`, `unsetenv`, `execv`, `execvp`, `execl`, `execlp`, `execle`, interpreter scripts | Up to 31 arguments and 32 environment entries. No dynamic linker. |
-| Descriptors | `open`, `close`, `dup`, `dup2`, `fcntl`, close on exec | Only duplication, descriptor flags and reading file flags in fcntl. No record locks. |
+| Descriptors | `open`, `close`, `dup`, `dup2`, `fcntl`, close on exec, process-local `/dev/fd/N` | Only duplication, descriptor flags and reading file flags in fcntl. No record locks. |
 | I/O | `read`, `write`, `lseek`, `pread`, `pwrite`, `readv`, `writev` | Positioned and vector paths target regular files. Up to 16 vectors and 1 MiB per vector call. |
 | Namespace | `stat`, `fstat`, `access`, chmod/chown families, `rename`, `truncate`, `ftruncate`, `unlink` | Rename and resize target regular files on live and checkpointed KyroFS. Hard links and symbolic links are missing. |
 | Directory streams | `opendir`, `fdopendir`, `readdir`, `closedir`, `dirfd`, `telldir`, `seekdir`, `rewinddir` | Native filesystems supply names and inode numbers. Ordered cookies are meaningful only on their originating stream. |
 | Directory-relative operations | `openat`, `fstatat`, `mkdirat`, `unlinkat`, `renameat`, `faccessat`, `fchmodat`, `fchownat` | KyroFS supports regular-file rename. No directory rename, link, symlink, timestamp or execution variants. |
 | Streams | `getline`, `getdelim`, `fileno`, `popen`, `pclose`, `system` | Native shell syntax and selected stream modes. Full stdio and signal semantics remain open. |
-| Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, simplified device readiness, select via poll without urgent data, no signal-aware pselect or ppoll. |
+| Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, console input readiness and `TIOCGWINSZ`, simplified readiness for other devices, select via poll without urgent data, no signal-aware pselect or ppoll. |
 | Time | `clock_gettime`, `clock_getres`, `nanosleep`, `time`, `gmtime_r`, `gmtime` | Monotonic time uses 100 Hz ticks. UTC realtime uses the RTC with second resolution. No high-resolution timers. |
 | Memory | `brk`, `mmap`, `munmap`, `mprotect` | Anonymous private mappings in a bounded arena. No general shared or file-backed mappings. |
 | Signals | `kill`, `sigaction`, `sigprocmask` | Incomplete delivery, masking and restart semantics. |
-| Sockets | IPv4 TCP/UDP, IPv6 UDP loopback and scoped Ethernet link-local, `inet_pton`, `inet_ntop`, `getpeername`, `getsockname`, selected `getsockopt` options | No routed IPv6 or IPv6 TCP, incomplete retransmission, shutdown and nonblocking semantics. |
+| Sockets | IPv4 TCP/UDP, IPv6 UDP on loopback and routed Ethernet, static routes, RA/SLAAC and forwarding, `inet_pton`, `inet_ntop`, `getpeername`, `getsockname`, selected `getsockopt` options | No IPv6 TCP endpoint, incomplete retransmission, shutdown and nonblocking semantics. |
 | Identity | UID and GID operations, file ownership and mode checks | Simplified credential transitions, no full supplementary-group and set-ID model. |
 | Additional libraries | Small native libc | Full pthreads, real-time IPC, locales, terminal job control, asynchronous I/O and many libc functions still require implementation and tests. |
 
