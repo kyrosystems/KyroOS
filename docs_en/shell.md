@@ -8,7 +8,7 @@ bash -c 'declare -A city=([kyiv]=UA); printf "%s\n" "${city[kyiv]}"'
 bash /etc/flowcheck.sh
 ```
 
-Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The upstream `casemod` and `posixpat` suites are run against their reference outputs. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
+Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The [GNU regression runner](../tests/test_bash_upstream.py) compares the complete output of upstream scripts with the corresponding reference for patch level 20. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
 
 ## Controlling jobs
 

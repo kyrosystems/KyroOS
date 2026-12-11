@@ -53,10 +53,13 @@ Omit `--kvm` for software emulation. The `--gpu` option requires [host Vulkan su
 | `python3 tests/test_installer_preflight.py --kvm` | Temporary disks, four rejections without modifying data, FAT aliases and custom login |
 | `python3 tests/test_kpm_snapshot.py` | Failed publication, source-specific withdrawal, corruption and capacity checks |
 | `python3 tests/test_ati2d.py --kvm` | ATI RV100 and Rage 128 console pixel comparison |
+| `python3 tests/test_virtio_gpu.py --kvm --iso FILE.iso` | VirGL triangle, depth, scanout and animated gears using the host render node |
 | `python3 tests/console_smoke.py --gallium --user user --kvm` | Mesa triangle readback, moving gears and 24 completed frames |
 | `python3 tests/test_ipv6_routing.py --kvm` | UDP and unicast forwarding across E1000 and VirtIO Ethernet segments |
 | `python3 tests/test_ipv6_autoconf.py --kvm` | SLAAC, default router selection and lifetimes |
 | `python3 tests/test_ipv6_autoconf.py --slirp --kvm` | Address and default route from QEMU user networking |
+| `python3 tests/test_ipv6_advertise.py --kvm` | Three KyroOS guests, router advertisements, withdrawal and routed UDP between two SLAAC hosts |
 | `python3 ports/bash/test-guest.py build/ports/bash --kvm` | GNU Bash, Readline, process substitution and GNU reference outputs |
+| `python3 tests/test_bash_upstream.py --kvm` | Compare complete outputs of GNU Bash suites and their .sub scripts with the pinned GNU references |
 
 Under an ordinary user, `posixcheck` includes an extra check for denied search through `..` after a mode change. Compare counts for matching UIDs.

@@ -53,10 +53,13 @@ python3 tests/console_smoke.py --network
 | `python3 tests/test_installer_preflight.py --kvm` | Временные диски, четыре отказа без изменения данных, псевдонимы FAT и вход с выбранным именем |
 | `python3 tests/test_kpm_snapshot.py` | Отказ при публикации, удаление устаревших записей по источникам, повреждения и переполнение |
 | `python3 tests/test_ati2d.py --kvm` | Сравнение пикселей консоли на ATI RV100 и Rage 128 |
+| `python3 tests/test_virtio_gpu.py --kvm --iso FILE.iso` | Треугольник, глубина, вывод пикселей и движение шестерёнок через VirtIO GPU и устройство renderD хоста |
 | `python3 tests/console_smoke.py --gallium --user user --kvm` | Чтение цвета треугольника Mesa, движение шестерёнок и 24 кадра |
 | `python3 tests/test_ipv6_routing.py --kvm` | UDP и пересылка между двумя Ethernet-сегментами E1000 и VirtIO |
 | `python3 tests/test_ipv6_autoconf.py --kvm` | SLAAC, выбор шлюза по умолчанию и сроки действия |
 | `python3 tests/test_ipv6_autoconf.py --slirp --kvm` | Адрес и маршрут по умолчанию от сети QEMU |
+| `python3 tests/test_ipv6_advertise.py --kvm` | Три гостевые KyroOS, выдача и отзыв маршрутов, UDP между двумя узлами с адресами SLAAC |
 | `python3 ports/bash/test-guest.py build/ports/bash --kvm` | GNU Bash, Readline, подстановка процессов и эталонные результаты GNU |
+| `python3 tests/test_bash_upstream.py --kvm` | Сравнение полного вывода наборов GNU Bash и их вспомогательных скриптов .sub с эталонами GNU |
 
 В `posixcheck` под обычным пользователем есть дополнительная проверка запрета поиска через `..` после изменения прав. Сравнивай результаты с учётом UID.

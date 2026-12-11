@@ -60,3 +60,7 @@ Cover empty input, quoted arguments, long paths, missing files, denied access an
 ## 6. Release
 
 Record license, source revision, patches, tool versions and test results. Publish the exact file separately and add its version manifest to [kpm-stable](https://github.com/kyrosystems/kpm-stable). Bump the version when the file changes. Test `kpm verify`, execution as an ordinary user and removal in a fresh image. Continue with [language recipes](languages.md), [compilers](toolchains.md) and [publishing](registry.md).
+
+## Port a desktop OpenGL client
+
+Build the image once to create the Mesa SDK under `build/ports/mesa/sdk`. The SDK contains target headers, static OSMesa, the KyroOS musl runtime and startup objects. Compile an offscreen client against that header set, allocate a color buffer, create a context with OSMesaCreateContextExt and bind the buffer with OSMesaMakeCurrent. After drawing, call glFinish before checking the pixels. The port guide includes compile and link commands and an independently buildable C example. [Mesa SDK and example](../ports/mesa/README.md)
