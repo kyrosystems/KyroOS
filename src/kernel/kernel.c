@@ -12,6 +12,7 @@
 #include "log.h"
 #include "vfs.h"
 #include "pci.h"
+#include "ati2d.h"
 #include "shell.h"
 #include "scheduler.h"
 #include "event.h"
@@ -104,6 +105,7 @@ void kmain_x64(void) {
     pci_enumerate();
     extern void kg_init(void);
     kg_init();
+    ati2d_init();
 
     // network stack initialization
     ip_init();

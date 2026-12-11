@@ -388,7 +388,7 @@ static void console_clear_unlocked(bool draw_cursor) {
   fb_clear(bg);
   console_x = 0;
   console_y = 0;
-  fb_flush();
+  fb_flush_dirty();
   if (draw_cursor) klog_draw_cursor_unlocked(true);
 }
 

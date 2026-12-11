@@ -19,11 +19,9 @@ void *memmove(void *dest, const void *src, size_t n) {
   if (d == s) {
     return d;
   }
-  if (d < s) {
-    // Copy forwards
-    for (size_t i = 0; i < n; i++) {
-      d[i] = s[i];
-    }
+  if ((uintptr_t)d < (uintptr_t)s || (uintptr_t)d - (uintptr_t)s >= n) {
+    // Includes overlapping console rows moving toward lower addresses.
+    __asm__ volatile("cld; rep movsb" : "+D"(d), "+S"(s), "+c"(n) :: "memory");
   } else {
     // Copy backwards
     for (size_t i = n; i != 0; i--) {

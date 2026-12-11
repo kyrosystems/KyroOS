@@ -2005,7 +2005,10 @@ static void sys_get_gpu_info(struct registers *regs) {
       strncpy(info.model_name, "GeForce / RTX Graphics GPU", sizeof(info.model_name) - 1);
     } else if (gpu_dev->vendor_id == 0x1002) {
       strncpy(info.vendor_name, "AMD / ATI", sizeof(info.vendor_name) - 1);
-      strncpy(info.model_name, "Radeon HD / RX Graphics GPU", sizeof(info.model_name) - 1);
+      const char *model = "Radeon Graphics GPU";
+      if (info.device_id == 0x5159) model = "Radeon RV100 QY";
+      if (info.device_id == 0x5046) model = "Rage 128 Pro PF";
+      strncpy(info.model_name, model, sizeof(info.model_name) - 1);
     } else {
       strncpy(info.vendor_name, "PCI Display Controller", sizeof(info.vendor_name) - 1);
       strncpy(info.model_name, "VGA / 3D Compatible Controller", sizeof(info.model_name) - 1);

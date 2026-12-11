@@ -1,4 +1,5 @@
 #include "fb.h"
+#include "ati2d.h"
 #include "heap.h"
 #include "kstring.h"
 
@@ -19,6 +20,9 @@ static bool back_buffer_ready = false;
 
 static uint32_t dirty_top = 0, dirty_bottom = 0; 
 static bool     dirty_valid = false;
+/* Pending solid background, followed by any dirty rows drawn over it. */
+static bool clear_pending;
+static uint32_t clear_color;
 
 static inline void fb_mark_dirty(uint32_t y0, uint32_t y1) {
   if (!back_buffer_ready) return;
@@ -84,7 +88,11 @@ void fb_clear(uint32_t color) {
           for (uint32_t x = 0; x < current_fb.width; x++)
               back_buffer[y * (current_fb.pitch / 4) + x] = color;
   }
-  fb_mark_all_dirty();
+  if (ati2d_active() && !graphics_owner) {
+      clear_pending = true;
+      clear_color = color;
+      dirty_valid = false;
+  } else fb_mark_all_dirty();
 }
 
 void fb_draw_bitmap(int x, int y, const uint32_t *data, int w, int h) {
@@ -133,6 +141,7 @@ void fb_draw_char(char c, uint32_t x, uint32_t y, uint32_t fg, uint32_t bg) {
 
 void fb_flush() {
   if (!back_buffer_ready || graphics_owner) return;
+  clear_pending = false;
   memcpy((void *)current_fb.address, back_buffer, current_fb.height * current_fb.pitch);
   dirty_valid = false;
 }
@@ -145,7 +154,14 @@ void fb_mark_all_dirty(void) {
 }
 
 bool fb_flush_dirty(void) {
-  if (!back_buffer_ready || !dirty_valid || graphics_owner) return false;
+  if (!back_buffer_ready || graphics_owner) return false;
+  bool filled = false;
+  if (clear_pending) {
+    clear_pending = false;
+    filled = ati2d_clear(clear_color);
+    if (!filled) fb_mark_all_dirty();
+  }
+  if (!dirty_valid) return filled;
   if (dirty_bottom <= dirty_top) { dirty_valid = false; return false; }
   uint64_t off_px  = (uint64_t)dirty_top * (current_fb.pitch / 4);
   uint64_t off_byt = (uint64_t)dirty_top * current_fb.pitch;
@@ -159,9 +175,15 @@ bool fb_flush_dirty(void) {
 void fb_copy_region(uint32_t src_y, uint32_t dst_y, uint32_t h) {
   if (!back_buffer_ready) return;
   uint32_t row_size = current_fb.pitch;
-  if (src_y + h > current_fb.height || dst_y + h > current_fb.height) return;
-  memcpy(back_buffer + (dst_y * row_size / 4), back_buffer + (src_y * row_size / 4), h * row_size);
-  fb_mark_all_dirty();
+  if (!h || src_y == dst_y || src_y >= current_fb.height || dst_y >= current_fb.height ||
+      h > current_fb.height-src_y || h > current_fb.height-dst_y) return;
+  bool copied = false;
+  if (ati2d_active() && !graphics_owner) {
+    fb_flush_dirty();
+    copied = ati2d_scroll(src_y, dst_y, h);
+  }
+  memmove(back_buffer + (dst_y * row_size / 4), back_buffer + (src_y * row_size / 4), (size_t)h * row_size);
+  if (!copied) fb_mark_dirty(dst_y, dst_y+h);
 }
 
 const fb_info_t *fb_get_info() { return &current_fb; }
