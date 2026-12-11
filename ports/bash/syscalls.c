@@ -218,6 +218,8 @@ long kyro_musl_call(long n, long a, long b, long c, long d, long e, long f)
     case SYS_setuid: nr = SYS_SETUID; break;
     case SYS_setgid: nr = SYS_SETGID; break;
     case SYS_access: nr = SYS_ACCESS; break;
+    case SYS_faccessat: return native(SYS_FACCESSAT,a,b,c,0,0,0);
+    case SYS_faccessat2: nr = SYS_FACCESSAT; break;
     case SYS_unlink: nr = SYS_UNLINK; break;
     case SYS_unlinkat: nr = SYS_UNLINKAT; break;
     case SYS_rmdir: nr = SYS_RMDIR; break;
