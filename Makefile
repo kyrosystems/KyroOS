@@ -3,6 +3,10 @@ CC = $(TOOLCHAIN_PREFIX)gcc
 LD = ld
 AS = nasm
 
+ifeq ($(MAKECMDGOALS),mesa)
+KEEP_BUILD := 1
+endif
+
 # skip inc on run/clean
 ifeq ($(filter run run-gpu run-cpu clean,$(MAKECMDGOALS))$(KEEP_BUILD),)
 _BUILD_INC := $(shell \
@@ -62,7 +66,15 @@ run-gpu:
 run-cpu:
 	@qemu-system-x86_64 -m 512M $(QEMU_FLAGS)
 
-iso: userspace modules $(BUILD_DIR)/kernel/kyroos.elf
+.PHONY: mesa
+mesa: userspace
+	@mkdir -p build/ports/mesa
+	@cd build/ports/mesa && python3 ../../../ports/mesa/prepare.py $(MESA_PREPARE_FLAGS)
+	+@$(MAKE) -C build/ports/mesa -f ../../../ports/mesa/Makefile
+	@mkdir -p build/isodir/bin
+	@cp build/ports/galliumcheck build/ports/galliumgears build/isodir/bin/
+
+iso: mesa modules $(BUILD_DIR)/kernel/kyroos.elf
 	@printf "NAME=KyroOS\nVERSION=%s\nCODENAME=%s\nBUILD=%s\nPRETTY_NAME=KyroOS %s %s\n" \
 		"$(VERSION_TAG)" "$(CODENAME)" "$(BUILD_NUM)" "$(VERSION_TAG)" "$(CODENAME)" > etc/os-version
 	@mkdir -p $(BUILD_DIR)/isodir/boot/limine $(BUILD_DIR)/isodir/EFI/BOOT $(BUILD_DIR)/isodir/etc $(BUILD_DIR)/isodir/lib/modules

@@ -58,8 +58,16 @@ static void draw(const gear *g, float x, float y, float angle, float r, float b,
 }
 
 int main(int argc, char **argv) {
+#ifndef KYRO_MESA_SOFTPIPE
+    if (argc > 1 && !strcmp(argv[1], "--gallium")) {
+        argv[1] = "galliumgears";
+        execve("/bin/galliumgears", argv+1, environ);
+        print("gears: could not start /bin/galliumgears\n");
+        return 1;
+    }
+#endif
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        print("gears - KyroOS OpenGL demo. Press Q or Esc to exit. Use --bench for 24 frames or --long for 240.\n");
+        print("gears - KyroOS OpenGL demo. Press Q or Esc to exit. Use --gallium for Mesa softpipe, --bench for 24 frames or --long for 240.\n");
         return 0;
     }
     unsigned benchmark = argc != 2 ? 0 : !strcmp(argv[1],"--bench") ? 24 :
@@ -95,7 +103,11 @@ int main(int argc, char **argv) {
     uint64_t start = get_ticks(), last = start, sample = start;
     unsigned frames = 0, fps = 0;
     gfx_event_t ev;
+#ifdef KYRO_MESA_SOFTPIPE
+    print("gears: Mesa Gallium softpipe ready\n");
+#else
     print(kyrovk_gpu() ? "gears: Vulkan GPU ready\n" : "gears: software GL ready\n");
+#endif
     for (;;) {
         while (gfx_poll_event(&ev) > 0) {
             if (ev.type == GFX_EVENT_KEY_DOWN &&
@@ -120,6 +132,7 @@ int main(int argc, char **argv) {
         }
         char label[96];
         snprintf(label, sizeof(label), "KyroOS GL   %u fps   %u ms    Q / Esc to quit", fps, (unsigned)(now-last)*10);
+        glFlush();
         gfx_draw_string(14, 12, label, 0xffeff5ff, 0);
         glSwapBuffers();
         if (benchmark && ++total == benchmark) {

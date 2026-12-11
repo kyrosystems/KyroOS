@@ -77,13 +77,19 @@ The median guest FPS fell from 258.06 to 247.42 in this sample. Other guest test
 
 ## Mesa GLU projection utilities
 
-[glu.c](../userspace/lib/libgl/glu.c) uses the Mesa GLU 9.0.3 projection code. See [source notices](../THIRD_PARTY.md) for the license and archive digest. The port provides `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` and `gluPickMatrix`. Run `gears --check` to test projection, unprojection and singular matrix rejection. GLU uses the native GL implementation. Gallium, Zink and Lavapipe are still pending.
+[glu.c](../userspace/lib/libgl/glu.c) uses the Mesa GLU 9.0.3 projection code. See [source notices](../THIRD_PARTY.md) for the license and archive digest. The port provides `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` and `gluPickMatrix`. Run `gears --check` to test projection, unprojection and singular matrix rejection. GLU uses the native GL implementation. The softpipe path is described below. Zink and Lavapipe remain pending.
 
 ## QEMU captures
 
 ![gears](../docs_assets/gears.png)
 
 ![vkcube](../docs_assets/vkcube.png)
+
+## Mesa Gallium softpipe
+
+Run `galliumcheck` after login. A pass exercises a TGSI vertex and fragment shader, interpolates three vertex colors into a 64×64 render target, checks the clear value outside the triangle and reads the pixels back. Run `gears --gallium` to use softpipe for the visible gears. Q or Escape returns to the shell. `gears --gallium --bench` renders 24 frames and reports zero GPU completions for this software path.
+
+The standard ISO includes the Mesa 10.6.9 software driver. KyroOS supplies the immediate-mode frontend, window surface and presentation. For a build from a cached upstream archive, a guest screenshot check, compiler flags and supported interfaces, see the [Gallium port guide](../ports/mesa/README.md).
 
 ## Native ATI console acceleration
 

@@ -39,6 +39,7 @@ def main():
     ap.add_argument('--iso', type=Path)
     ap.add_argument('--tls-clock',action='store_true',help='Check rejection of real HTTPS with a pre-validity RTC')
     ap.add_argument('--no-rng',action='store_true',help='Test clean rejection without entropy')
+    ap.add_argument('--gallium', action='store_true', help='Check Mesa softpipe, readback and animated gears')
     ap.add_argument('--gpu',action='store_true',help='Require hardware Vulkan and completed guest GPU frames')
     ap.add_argument('--kvm',action='store_true',help='Use KVM instead of TCG')
     ap.add_argument('--vga', default='std')
@@ -55,6 +56,9 @@ def main():
     ap.add_argument('--stable',action='store_true',help='Use the public GitHub registry from the guest')
     ap.add_argument('--ports',action='store_true',help='Compile, install and run C, C++, Rust and assembly examples')
     args = ap.parse_args()
+    if args.gallium and (args.installer or args.persistence or args.stable or args.bench or args.long
+                         or args.ports or args.no_rng or args.network or args.gpu or args.tls_clock):
+        ap.error('--gallium is a standalone software renderer check')
     if args.tls_clock and (args.installer or args.persistence or args.stable or args.bench or args.long
                            or args.ports or args.no_rng or args.network or args.gpu):
         ap.error('--tls-clock is a standalone test')
@@ -127,6 +131,8 @@ def corrupt_latest(disk, mbr):
 def run(args, disk=None, phase='live'):
     iso = args.iso or max(ROOT.glob('KyroOS-*.iso'), key=lambda p: p.stat().st_mtime)
     out = ROOT / 'build' / 'test' / 'console' / (args.vga + ('-user' if args.user == 'user' else '') + ('-uefi' if args.uefi_code else ''))
+    if args.gallium:
+        out = out / 'gallium'
     if args.tls_clock:
         out = out / 'tls-clock'
     if args.no_rng:
@@ -250,6 +256,10 @@ def run(args, disk=None, phase='live'):
         def enter(command):
             keys = {' ': 'spc', '/': 'slash', '.': 'dot', '-': 'minus', '_': 'shift-minus', ':': 'shift-semicolon'}
             type_keys([keys.get(c, c) for c in command] + ['ret'])
+        if args.gallium:
+            from gallium_scenarios import exercise
+            exercise(enter, wait_log, qmp, out)
+            return
         if args.tls_clock:
             wait_log('DHCP: BOUND!')
             enter('wget https://raw.githubusercontent.com/kyrosystems/kpm-stable/index/catalog.kpmidx')

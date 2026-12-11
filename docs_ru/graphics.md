@@ -77,13 +77,19 @@ KyroOS GL принимает отдельные линии, треугольни
 
 ## Перенесённая часть Mesa GLU
 
-В [glu.c](../userspace/lib/libgl/glu.c) используется код проекций Mesa GLU 9.0.3. Лицензия и хеш архива указаны в [уведомлениях](../THIRD_PARTY.md). Доступны `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` и `gluPickMatrix`. Команда `gears --check` проверяет проекцию, обратное преобразование и отказ на вырожденной матрице. Утилиты GLU работают с нативной GL. Gallium, Zink и Lavapipe пока не портированы.
+В [glu.c](../userspace/lib/libgl/glu.c) используется код проекций Mesa GLU 9.0.3. Лицензия и хеш архива указаны в [уведомлениях](../THIRD_PARTY.md). Доступны `gluPerspective`, `gluLookAt`, `gluOrtho2D`, `gluProject`, `gluUnProject`, `gluUnProject4` и `gluPickMatrix`. Команда `gears --check` проверяет проекцию, обратное преобразование и отказ на вырожденной матрице. Утилиты GLU работают с нативной GL. Для softpipe см. следующий раздел. Порты Zink и Lavapipe остаются в плане.
 
 ## Снимки из QEMU
 
 ![gears](../docs_assets/gears.png)
 
 ![vkcube](../docs_assets/vkcube.png)
+
+## Mesa Gallium softpipe
+
+После входа выполни `galliumcheck`. Тест запускает вершинный и фрагментный шейдеры TGSI, рисует треугольник в буфере 64×64, читает цвет фона и интерполированный цвет в центре. Для вывода шестерёнок через softpipe запусти `gears --gallium`. Клавиша Q или Escape вернёт тебя в оболочку. Команда `gears --gallium --bench` отрисует 24 кадра. Счётчик `gpu_frames=0` соответствует программной растеризации.
+
+В стандартный образ входит программный драйвер из Mesa 10.6.9. KyroOS предоставляет интерфейс команд GL, поверхность окна и вывод кадра. Обычная команда `gears` сохраняет ускорение через Vulkan хоста, если оно доступно. Команды для повторной сборки из кэша, снимков экрана и проверки в QEMU приведены в [руководстве по порту](../ports/mesa/README.md).
 
 ## Нативное ускорение консоли ATI
 

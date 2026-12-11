@@ -1,0 +1,11 @@
+--- a/src/gallium/auxiliary/translate/translate.c
++++ b/src/gallium/auxiliary/translate/translate.c
+@@ -38,7 +38,7 @@
+ {
+    struct translate *translate = NULL;
+ 
+-#if defined(PIPE_ARCH_X86) || defined(PIPE_ARCH_X86_64)
++#if !defined(__kyroos__) && (defined(PIPE_ARCH_X86) || defined(PIPE_ARCH_X86_64))
+    translate = translate_sse2_create( key );
+    if (translate)
+       return translate;

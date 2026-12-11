@@ -4,13 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-typedef struct {
-    float x, y, z, w;
-    float r, g, b, a;
-    float u, v;
-    float nx, ny, nz;
-    float sx, sy, sz;
-} gl_vertex_t;
+#include "gl_vertex.h"
 
 static VkVertex3D project(const gl_vertex_t *v) {
     uint32_t color = 0xff000000u | ((uint32_t)(v->r*255)&255)<<16 |

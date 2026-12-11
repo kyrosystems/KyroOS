@@ -10,13 +10,10 @@
 #define STACK_DEPTH 16
 #define MAX_TEXTURES 64
 
-typedef struct {
-    float x, y, z, w;
-    float r, g, b, a;
-    float u, v;
-    float nx, ny, nz;
-    float sx, sy, sz; // screen coords
-} gl_vertex_t;
+#include "gl_vertex.h"
+#ifdef KYRO_MESA_SOFTPIPE
+#include "softpipe_target.h"
+#endif
 
 typedef struct {
     float m[16];
@@ -107,10 +104,14 @@ int glInitKyroOS(void) {
 
     if (!gl_ctx.color_buffer || !gl_ctx.width || !gl_ctx.height ||
         gfx_get_pitch()/4 < gl_ctx.width) return -1;
+#ifdef KYRO_MESA_SOFTPIPE
+    if (sp_target_init(gl_ctx.width, gl_ctx.height)) return -1;
+#else
     size_t zbuf_size = (size_t)gl_ctx.width * gl_ctx.height * sizeof(uint32_t);
     uint32_t *depth = realloc(gl_ctx.depth_buffer, zbuf_size);
     if (!depth) return -1;
     gl_ctx.depth_buffer = depth;
+#endif
 
     gl_ctx.vp_x = 0; gl_ctx.vp_y = 0;
     gl_ctx.vp_w = gl_ctx.width; gl_ctx.vp_h = gl_ctx.height;
@@ -147,10 +148,14 @@ int glInitKyroOS(void) {
 }
 
 void glClear(GLbitfield mask) {
+#ifdef KYRO_MESA_SOFTPIPE
+    sp_target_clear(mask, gl_ctx.clear_color, gl_ctx.clear_depth);
+#else
     if (mask & GL_COLOR_BUFFER_BIT) gfx_clear(gl_ctx.clear_color);
     if ((mask & GL_DEPTH_BUFFER_BIT) && gl_ctx.depth_buffer &&
         !kyrovk_depth(gl_ctx.depth_buffer,gl_ctx.clear_depth))
         kyrovk_fill(gl_ctx.depth_buffer,(size_t)gl_ctx.width*gl_ctx.height,gl_ctx.clear_depth);
+#endif
 }
 
 void glClearColor(GLclampf r, GLclampf g, GLclampf b, GLclampf a) {
@@ -195,6 +200,9 @@ void glDepthFunc(GLenum func) { (void)func; }
 void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
     gl_ctx.vp_x = x; gl_ctx.vp_y = y;
     gl_ctx.vp_w = width; gl_ctx.vp_h = height;
+#ifdef KYRO_MESA_SOFTPIPE
+    sp_target_viewport(x, y, width, height);
+#endif
 }
 
 static float *current_matrix(void) {
@@ -353,6 +361,9 @@ static void transform_vertex(gl_vertex_t *v) {
     float cz = pr[2]*ex + pr[6]*ey + pr[10]*ez + pr[14]*ew;
     float cw = pr[3]*ex + pr[7]*ey + pr[11]*ez + pr[15]*ew;
 
+#ifdef KYRO_MESA_SOFTPIPE
+    v->x = cx; v->y = cy; v->z = cz; v->w = cw;
+#else
     if (fabsf(cw) > 1e-6f) {
         float ndc_x = cx / cw;
         float ndc_y = cy / cw;
@@ -365,6 +376,7 @@ static void transform_vertex(gl_vertex_t *v) {
     } else {
         v->sx = 0; v->sy = 0; v->sz = 1.0f;
     }
+#endif
 }
 
 // Forward declaration from rasterizer.c
@@ -451,9 +463,14 @@ void glLightfv(GLenum light, GLenum pname, const GLfloat *params) {
     }
 }
 
-void glFlush(void) {}
-void glFinish(void) {}
+void glFlush(void) {
+#ifdef KYRO_MESA_SOFTPIPE
+    sp_target_readback(gl_ctx.color_buffer, gfx_get_pitch());
+#endif
+}
+void glFinish(void) { glFlush(); }
 
 void glSwapBuffers(void) {
+    glFlush();
     gfx_flip();
 }
