@@ -10,6 +10,7 @@
 #define PIPE_BUF_SIZE 4096
 
 typedef struct pipe {
+  uint32_t inode;
   uint8_t buffer[PIPE_BUF_SIZE];
   size_t read_pos;
   size_t write_pos;

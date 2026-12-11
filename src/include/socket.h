@@ -79,6 +79,7 @@ typedef union {
 
 // Generic socket structure
 typedef struct socket {
+    uint32_t inode;
     int domain;
     int type;
     int protocol;

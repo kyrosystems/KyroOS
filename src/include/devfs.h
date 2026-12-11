@@ -6,6 +6,7 @@
 
 // Function to initialize and register the devfs filesystem
 void devfs_init();
+int console_input_ready(const vfs_node_t *node);
 
 // Mount function for devfs
 int devfs_mount(vfs_node_t *mount_point, vfs_node_t *device_node);

@@ -6,6 +6,8 @@
 #include "random.h"
 #include "vfs.h"
 #include "keyboard.h"
+#include "uaccess.h"
+#include "event.h"
 #include "thread.h"
 
 typedef struct devfs_entry {
@@ -34,18 +36,27 @@ uint32_t console_write(vfs_node_t *node, uint64_t offset, uint32_t size,
   return size;
 }
 
+static int console_ioctl(vfs_node_t *node, int request, void *arg) {
+  (void)node;
+  if (request != TIOCGWINSZ) return -ENOTTY;
+  struct winsize size;
+  console_winsize(&size);
+  return copy_to_user(arg, &size, sizeof(size)) ? -EFAULT : 0;
+}
+
+int console_input_ready(const vfs_node_t *node) {
+  return node->ioctl == console_ioctl && event_pending_key();
+}
+
 uint32_t console_read(vfs_node_t *node, uint64_t offset, uint32_t size,
                       uint8_t *buffer) {
   (void)node;
   (void)offset;
   if (size == 0 || !buffer) return 0;
   thread_t *t = get_current_thread();
-  for (uint32_t i = 0; i < size; i++) {
-    if (t && t->state == THREAD_DEAD) return i;
-    buffer[i] = (uint8_t)keyboard_get_char_blocking();
-    if (t && t->state == THREAD_DEAD) return i + 1;
-  }
-  return size;
+  if (t && t->state == THREAD_DEAD) return 0;
+  buffer[0] = (uint8_t)keyboard_get_char_blocking();
+  return 1;
 }
 
 uint32_t urandom_read(vfs_node_t *node, uint64_t offset, uint32_t size,
@@ -154,6 +165,50 @@ static vfs_node_t *create_basic_node(const char *name, uint32_t flags,
   return node;
 }
 
+/* Names are stable but visibility and the referenced open file belong to the
+ * calling process. No kernel address or other process's descriptor is exposed. */
+static vfs_node_t fd_nodes[MAX_FILES];
+
+static vfs_node_t *find_fd(vfs_node_t *dir, char *name) {
+  if (!strcmp(name, ".")) return dir;
+  if (!strcmp(name, "..")) return devfs_root_node;
+  thread_t *t = get_current_thread();
+  if (t) for (int i = 0; i < MAX_FILES; i++)
+    if (t->fd_table[i].type && !strcmp(name, fd_nodes[i].name)) return &fd_nodes[i];
+  return NULL;
+}
+
+static int list_fds(vfs_node_t *dir, uint32_t index, struct dirent *entry) {
+  (void)dir;
+  thread_t *t = get_current_thread();
+  if (!t) return 0;
+  for (int i = 0; i < MAX_FILES; i++) {
+    if (!t->fd_table[i].type) continue;
+    if (index--) continue;
+    strcpy(entry->name, fd_nodes[i].name);
+    entry->ino = fd_nodes[i].inode;
+    return 1;
+  }
+  return 0;
+}
+
+static void register_fds(void) {
+  vfs_node_t *dir = create_basic_node("fd", VFS_DIRECTORY, NULL, NULL);
+  if (!dir) return;
+  for (int i = 0; i < MAX_FILES; i++) {
+    vfs_node_t *alias = &fd_nodes[i];
+    ksprintf(alias->name, "%d", i);
+    alias->flags = VFS_FD_ALIAS;
+    alias->inode = vfs_get_next_inode();
+    alias->ptr = (void *)(uintptr_t)i;
+    alias->mode = 0666;
+  }
+  dir->mode = 0555;
+  dir->finddir = find_fd;
+  dir->readdir = list_fds;
+  devfs_register_device("fd", dir);
+}
+
 int devfs_mount(vfs_node_t *mount_point, vfs_node_t *device_node) {
   (void)device_node;
   if (!mount_point) {
@@ -171,12 +226,20 @@ int devfs_mount(vfs_node_t *mount_point, vfs_node_t *device_node) {
   devfs_root_node->readdir = devfs_readdir;
   devfs_root_node->mode = 0755;
 
+  register_fds();
+
   // Register built-in standard devices
   vfs_node_t *console_node = create_basic_node("console", VFS_CHARDEVICE, console_read, console_write);
-  if (console_node) devfs_register_device("console", console_node);
+  if (console_node) {
+    console_node->ioctl = console_ioctl;
+    devfs_register_device("console", console_node);
+  }
 
   vfs_node_t *tty_node = create_basic_node("tty", VFS_CHARDEVICE, console_read, console_write);
-  if (tty_node) devfs_register_device("tty", tty_node);
+  if (tty_node) {
+    tty_node->ioctl = console_ioctl;
+    devfs_register_device("tty", tty_node);
+  }
 
   vfs_node_t *urandom_node = create_basic_node("urandom", VFS_CHARDEVICE, urandom_read, NULL);
   if (urandom_node) {

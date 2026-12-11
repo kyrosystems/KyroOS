@@ -46,6 +46,13 @@ void log_update_console_dimensions(void) {
   spinlock_release_irqrestore(&console_lock, iflags);
 }
 
+void console_winsize(struct winsize *size) {
+  uint64_t flags = spinlock_acquire_irqsave(&console_lock);
+  const fb_info_t *fb = fb_get_info();
+  *size = (struct winsize){ console_rows, console_cols, fb->width, fb->height };
+  spinlock_release_irqrestore(&console_lock, flags);
+}
+
 static void serial_putchar(char c) {
   while ((inb(COM1 + 5) & 0x20) == 0) {}
   outb(COM1, c);

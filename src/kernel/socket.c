@@ -1,4 +1,5 @@
 #include "socket.h"
+#include "vfs.h"
 #include "errno.h"
 #include "heap.h"
 #include "isr.h" // timer_get_ticks
@@ -161,6 +162,7 @@ socket_t *sock_create(int domain, int type, int protocol) {
     if (!sock) return NULL;
     memset(sock, 0, sizeof(socket_t));
 
+    sock->inode = vfs_get_next_inode();
     sock->domain   = domain;
     sock->local_addr.sin_family = domain;
     sock->type     = type;

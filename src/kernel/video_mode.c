@@ -1,6 +1,7 @@
 #include "pci.h"
 #include "port_io.h"
 #include "fb.h"
+#include "log.h"
 #include "vmm.h"
 #include "display.h"
 #include "kstring.h"
@@ -70,5 +71,6 @@ int video_set_mode(unsigned width, unsigned height) {
         pitch = width * 4;
     }
     fb_update_mode(width, height, pitch);
+    log_update_console_dimensions();
     return 0;
 }

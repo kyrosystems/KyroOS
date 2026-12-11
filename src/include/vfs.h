@@ -71,6 +71,10 @@ typedef struct vfs_node {
 
 // st_mode flags (simplified from POSIX)
 #define S_IFMT      0xF000      // bitmask for the file type bit fields
+#define S_IFIFO     0x1000
+#define S_IFCHR     0x2000
+#define S_IFBLK     0x6000
+#define S_IFSOCK    0xC000
 #define S_IFDIR     0x4000      // directory
 #define S_IFREG     0x8000      // regular file
 #define S_ISDIR(m)  (((m) & S_IFMT) == S_IFDIR)  // test for directory
@@ -107,6 +111,7 @@ uint32_t vfs_default_mode_for(uint32_t flags, struct thread *t); // umask applie
 #define VFS_MOUNTPOINT 0x04
 #define VFS_CHARDEVICE 0x08
 #define VFS_BLOCKDEVICE 0x10
+#define VFS_FD_ALIAS 0x20
 
 // Standard open flags (simplified from POSIX)
 #define O_RDONLY    0x0001 // Open for reading only

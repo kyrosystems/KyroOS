@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdarg.h>
 #include "isr.h"
+#include "tty_io.h"
 
 typedef enum {
   LOG_DEBUG = 0,
@@ -24,6 +25,7 @@ extern uint32_t console_y;
 
 void log_init();
 void log_update_console_dimensions();
+void console_winsize(struct winsize *size);
 void klog(log_level_t level, const char *fmt, ...);
 void klog_print_str(const char *s, bool do_flush);
 void klog_write(const char *s, size_t len, bool do_flush);

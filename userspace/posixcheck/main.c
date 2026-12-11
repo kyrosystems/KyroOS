@@ -1,6 +1,7 @@
 #include <kyroolib.h>
 #include <errno.h>
 #include <dirent.h>
+#include <tty_io.h>
 #include <stdio.h>
 
 static int failures = 0;
@@ -61,6 +62,24 @@ static void test_command_io(void) {
           "shift keeps argument boundaries");
     check(shell_result("sh -c 'test \"$@\"' app a = a",0) &&
           shell_result("sh -c 'test \"$@\"' app a = b",1),"quoted positional argument list");
+}
+
+static void test_fd_paths(void) {
+    int pair[2];
+    if (pipe(pair)) { check(false, "descriptor aliases pipe"); return; }
+    char path[40], c;
+    snprintf(path, sizeof(path), "/dev/fd/%d", pair[0]);
+    struct stat target, alias;
+    int duplicate = open(path, O_RDONLY | O_CLOEXEC);
+    check(duplicate >= 0 && !stat(path, &alias) && !fstat(duplicate, &target) &&
+          alias.st_ino == target.st_ino && (target.st_mode & S_IFMT) == S_IFIFO &&
+          fcntl(duplicate, F_GETFD) == FD_CLOEXEC &&
+          open(path, O_WRONLY) == -1 && errno == EACCES, "descriptor alias type, access and close-on-exec");
+    close(pair[0]);
+    check(access(path, F_OK) == -1 && write(pair[1], "x", 1) == 1 &&
+          read(duplicate, &c, 1) == 1 && c == 'x', "descriptor alias lifetime");
+    close(pair[1]);
+    close(duplicate);
 }
 
 static void test_directory_streams(void) {
@@ -197,6 +216,12 @@ int main(int argc, char **argv) {
     }
     struct timespec ts, duration = {0, 10000000};
     check(getppid() > 0, "parent id");
+    struct winsize window;
+    int tty = open("/dev/tty", O_RDONLY);
+    check(tty >= 0 && !ioctl(tty,TIOCGWINSZ,&window) && window.ws_col && window.ws_row &&
+          window.ws_xpixel/8 == window.ws_col && window.ws_ypixel/16 == window.ws_row,
+          "console terminal dimensions");
+    close(tty);
     check(clock_getres(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_nsec == 10000000, "PIT resolution");
     check(clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 1700000000, "UTC wall clock");
     uint64_t before = get_ticks();
@@ -382,6 +407,7 @@ int main(int argc, char **argv) {
     }
     check(waitpid(getpid(), &status, WNOHANG) == -1, "cannot wait for self");
     test_at();
+    test_fd_paths();
     test_directory_streams();
     test_command_io();
     print_flush();

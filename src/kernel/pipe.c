@@ -1,4 +1,5 @@
 #include "pipe.h"
+#include "vfs.h"
 #include "errno.h"
 #include "heap.h"
 #include "kstring.h"
@@ -27,6 +28,7 @@ pipe_t *pipe_create(void) {
     return NULL;
   }
 
+  pipe->inode = vfs_get_next_inode();
   pipe->read_pos = 0;
   pipe->write_pos = 0;
   pipe->data_size = 0;

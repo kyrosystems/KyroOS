@@ -27,12 +27,7 @@ DIR *opendir(const char *path) {
 
 DIR *fdopendir(int fd) {
     struct stat st;
-    if (fstat(fd, &st) < 0) {
-        /* fstat currently handles VFS files only. A live pipe or socket is
-           a valid descriptor, but cannot supply a directory stream. */
-        if (errno == EBADF && fcntl(fd, F_GETFD) >= 0) errno = ENOTDIR;
-        return NULL;
-    }
+    if (fstat(fd, &st) < 0) return NULL;
     if (!S_ISDIR(st.st_mode)) {
         errno = ENOTDIR;
         return NULL;

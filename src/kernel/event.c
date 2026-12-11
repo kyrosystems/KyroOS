@@ -34,6 +34,19 @@ void event_push(event_t event) {
     restore_interrupts(flags);
 }
 
+int event_pending_key(void) {
+    uint64_t flags = save_interrupts_and_disable();
+    int ready = 0;
+    for (int i = 0; i < event_count; ++i) {
+        if (event_queue[(queue_head + i) % EVENT_QUEUE_SIZE].type == EVENT_KEY_DOWN) {
+            ready = 1;
+            break;
+        }
+    }
+    restore_interrupts(flags);
+    return ready;
+}
+
 int event_pop(event_t* event) {
     uint64_t flags = save_interrupts_and_disable();
     if (event_count > 0) {

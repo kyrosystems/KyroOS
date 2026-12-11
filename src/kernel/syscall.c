@@ -7,6 +7,7 @@
 #include "event.h"
 #include "fb.h"
 #include "heap.h"
+#include "devfs.h"
 #include "isr.h" // For timer_get_ticks
 #include "kstring.h"
 #include "log.h"
@@ -222,6 +223,30 @@ static int lookup_at(int dirfd, const char *user, bool real, bool empty, at_path
   return walk_at(base, path, real, out);
 }
 
+static int descriptor_flags(const fd_entry_t *fd) {
+  if (fd->type == FD_TYPE_FILE) return fd->data.file.flags & (O_RDWR | O_APPEND);
+  if (fd->type == FD_TYPE_PIPE) return fd->data.pipe.is_write ? O_WRONLY : O_RDONLY;
+  return O_RDWR;
+}
+
+static int open_fd_alias(thread_t *t, int source, int dest, int flags) {
+  fd_entry_t *fd = &t->fd_table[source];
+  if (!fd->type) return -EBADF;
+  if ((flags & (O_EXCL | O_CREAT)) == (O_EXCL | O_CREAT)) return -EEXIST;
+  int original = descriptor_flags(fd);
+  if ((flags & O_RDWR & original) != (flags & O_RDWR)) return -EACCES;
+  vfs_node_t *node = fd->type == FD_TYPE_FILE ? fd->data.file.node : NULL;
+  if ((flags & O_DIRECTORY) && (!node || !(node->flags & VFS_DIRECTORY))) return -ENOTDIR;
+  // A descriptor alias duplicates a live endpoint; opening it never changes
+  // the original status flags or truncates the underlying regular file.
+  if (node && (node->flags & VFS_FILE) &&
+      ((flags & O_TRUNC) || ((flags & O_APPEND) && !(original & O_APPEND)))) return -EOPNOTSUPP;
+  if (fd_duplicate(&t->fd_table[dest], fd)) return -ENOMEM;
+  t->fd_table[dest].cloexec = (flags & O_CLOEXEC) != 0;
+  if (node) t->fd_table[dest].data.file.flags = (original & O_APPEND) | (flags & O_RDWR);
+  return dest;
+}
+
 static void sys_open(struct registers *r) {
   bool at = r->rax == SYS_OPENAT;
   int flags = at ? r->rdx : r->rsi;
@@ -240,6 +265,10 @@ static void sys_open(struct registers *r) {
                      false, false, &p);
   if (rc) { r->rax = rc; return; }
   vfs_node_t *node = p.node;
+  if (node && (node->flags & VFS_FD_ALIAS)) {
+    r->rax = open_fd_alias(t, (int)(uintptr_t)node->ptr, i, flags);
+    return;
+  }
   if (!node) {
     if (!(flags & O_CREAT) || p.trailing) { r->rax = -ENOENT; return; }
     rc = vfs_create(p.parent, p.name, S_IFREG | mode);
@@ -332,6 +361,7 @@ static void sys_read(struct registers *regs) {
 }
 
 static void fill_stat_from_node(vfs_node_t *node, struct stat *st);
+static int stat_descriptor(int fd, struct stat *st);
 
 static void sys_stat(struct registers *r) {
   bool at = r->rax == SYS_FSTATAT;
@@ -342,7 +372,8 @@ static void sys_stat(struct registers *r) {
                      false, flags & AT_EMPTY_PATH, &p);
   if (rc || !p.node) { r->rax = rc ? rc : -ENOENT; return; }
   struct stat st = {0};
-  if (p.node->stat) rc = p.node->stat(p.node, &st);
+  if (p.node->flags & VFS_FD_ALIAS) rc = stat_descriptor((int)(uintptr_t)p.node->ptr, &st);
+  else if (p.node->stat) rc = p.node->stat(p.node, &st);
   else fill_stat_from_node(p.node, &st);
   if (!rc && copy_to_user((void *)(at ? r->rdx : r->rsi), &st, sizeof(st))) rc = -EFAULT;
   r->rax = rc;
@@ -1443,26 +1474,37 @@ static void fill_stat_from_node(vfs_node_t *node, struct stat *st) {
   st->st_gid = node->gid;
   uint32_t mode=node->mode;
   if (node->flags & VFS_DIRECTORY) mode |= S_IFDIR;
+  else if (node->flags & VFS_CHARDEVICE) mode |= S_IFCHR;
+  else if (node->flags & VFS_BLOCKDEVICE) mode |= S_IFBLK;
   else mode |= S_IFREG;
   st->st_mode = mode;
 }
 
-static void sys_fstat(struct registers *regs) {
-  int fd = (int)regs->rdi;
-  struct stat *st = (struct stat *)regs->rsi;
+static int stat_descriptor(int fd, struct stat *st) {
   thread_t *t = get_current_thread();
-  if (fd < 0 || fd >= MAX_FILES || t->fd_table[fd].type != FD_TYPE_FILE) {
-    regs->rax = -EBADF;
-    return;
+  if (fd < 0 || fd >= MAX_FILES) return -EBADF;
+  fd_entry_t *entry = &t->fd_table[fd];
+  if (entry->type == FD_TYPE_FILE && entry->data.file.node) {
+    vfs_node_t *node = entry->data.file.node;
+    if (node->stat) return node->stat(node, st);
+    fill_stat_from_node(node, st);
+    return 0;
   }
-  if (validate_user_write(st, sizeof(struct stat)) != 0) {
-    regs->rax = -EFAULT;
-    return;
-  }
-  vfs_node_t *node = t->fd_table[fd].data.file.node;
-  if (!node) { regs->rax = -EBADF; return; }
-  fill_stat_from_node(node, st);
-  regs->rax = 0;
+  if (entry->type == FD_TYPE_PIPE) {
+    st->st_mode = S_IFIFO | 0600;
+    st->st_ino = entry->data.pipe.pipe->inode;
+  } else if (entry->type == FD_TYPE_SOCKET) {
+    st->st_mode = S_IFSOCK | 0600;
+    st->st_ino = entry->data.sock->inode;
+  } else return -EBADF;
+  return 0;
+}
+
+static void sys_fstat(struct registers *regs) {
+  struct stat st = {0};
+  int rc = stat_descriptor((int)regs->rdi, &st);
+  if (!rc && copy_to_user((void *)regs->rsi, &st, sizeof(st))) rc = -EFAULT;
+  regs->rax = rc;
 }
 
 static void sys_proc_list(struct registers *regs) {
@@ -2168,7 +2210,8 @@ static short poll_ready(thread_t *t, int fd) {
   if (fd >= MAX_FILES) return POLLNVAL;
   fd_entry_t *f = &t->fd_table[fd];
   if (f->type == FD_TYPE_FILE) {
-    if (f->data.file.node->flags & VFS_CHARDEVICE) return POLLOUT;
+    if (f->data.file.node->flags & VFS_CHARDEVICE)
+      return POLLOUT | (console_input_ready(f->data.file.node) ? POLLIN : 0);
     return POLLIN | POLLOUT;
   }
   if (f->type == FD_TYPE_PIPE) {
@@ -2279,9 +2322,7 @@ static void sys_fcntl(struct registers *r) {
     case F_GETFD: r->rax = fd->cloexec ? FD_CLOEXEC : 0; return;
     case F_SETFD: fd->cloexec = (r->rdx & FD_CLOEXEC) != 0; r->rax = 0; return;
     case F_GETFL:
-      if (fd->type == FD_TYPE_FILE) r->rax = fd->data.file.flags & (O_RDWR|O_APPEND);
-      else if (fd->type == FD_TYPE_PIPE) r->rax = fd->data.pipe.is_write ? O_WRONLY : O_RDONLY;
-      else r->rax = O_RDWR;
+      r->rax = descriptor_flags(fd);
       return;
     case F_DUPFD:
     case F_DUPFD_CLOEXEC:
