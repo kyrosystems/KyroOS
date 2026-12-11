@@ -99,7 +99,7 @@ def build(work, source, jobs, log):
     build_host = subprocess.check_output(['sh',bash/'support/config.guess'],text=True).strip()
     run('./configure','--host=x86_64-unknown-kyroos','--build='+build_host,
         '--without-bash-malloc','--enable-readline','--disable-job-control',
-        '--enable-process-substitution','--disable-nls','--disable-net-redirections',cwd=bash)
+        '--enable-process-substitution','--disable-nls','--enable-net-redirections',cwd=bash)
     run('make',f'-j{jobs}','bash',cwd=bash)
     run('strip','--strip-all',bash/'bash')
     headers = subprocess.check_output(['readelf','-lW',bash/'bash'],text=True)

@@ -70,3 +70,22 @@ assert sep
 crt.write_text(prefix+(port/'start.inc').read_text())
 shutil.copyfile(port/'syscalls.c',source/'src/misc/kyro_musl_call.c')
 shutil.copyfile(port.parents[1]/'src/include/sysnum.h',source/'src/misc/kyro_sysnum.h')
+
+# Keep musl's numeric address, hosts-file, service-name and search logic.
+# The KyroOS resolver already uses the DHCP-selected server and validates A replies.
+lookup = source/'src/network/lookup_name.c'
+text = lookup.read_text()
+a = text.index('static int name_from_dns(')
+b = text.index('static int name_from_dns_search(',a)
+head = text[a:text.index('{',a)]
+lookup.write_text(text[:a]+"""extern int kyro_musl_dns4(const char *, unsigned char [4]);
+
+"""+head+"""{
+    (void)canon;
+    (void)conf;
+    if (family == AF_INET6) return EAI_NODATA;
+    *buf = (struct address){ .family = AF_INET };
+    return kyro_musl_dns4(name, buf->addr) ? 1 : EAI_NONAME;
+}
+
+"""+text[b:])

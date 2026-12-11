@@ -29,6 +29,12 @@ def main():
         tree = work/'iso'
         shutil.copytree(ROOT/'build/isodir',tree)
         shutil.copyfile(args.binary, tree/'bin/bash')
+        subprocess.run([sys.executable,ROOT/'tools/kyrocc.py',ROOT/'ports/bash/net-echo-test.c',
+                        '-o',tree/'bin/bashnetecho'],check=True)
+        for config in ('hosts','services'):
+            shutil.copyfile(ROOT/'etc'/config,tree/'etc'/config)
+        with (tree/'etc/services').open('a') as f:
+            print('bash-test-echo 42512/tcp',file=f)
         for script in ('flowcheck.sh','shellcheck.sh'):
             shutil.copyfile(ROOT/'etc'/script,tree/'etc'/script)
         shutil.copyfile(ROOT/'ports/bash/guest-test.sh',tree/'etc/gnutest')
@@ -37,7 +43,13 @@ def main():
                 for suffix in ('tests','right'):
                     name = f'{test}.{suffix}'
                     (tree/'etc'/name).write_bytes(tar.extractfile('bash-5.3/tests/'+name).read())
-        with (tree/'boot/limine/limine.conf').open('a') as f:
+        boot = tree/'boot/limine/limine.conf'
+        config = boot.read_text()
+        with boot.open('a') as f:
+            for path in ('/bin/bashnetecho','/etc/hosts','/etc/services'):
+                line = '    module_path: boot():'+path
+                if line not in config.splitlines():
+                    print(line,file=f)
             for name in ('casemod.tests','casemod.right','posixpat.tests','posixpat.right'):
                 print('    module_path: boot():/etc/'+name,file=f)
             print('    module_path: boot():/etc/gnutest',file=f)
@@ -52,12 +64,12 @@ def main():
                                          ('bash','bash-5.3$ '),
                                          ('type history','history is a shell builtin'),
                                          ('exit','user@kyroos')])
-        for marker in ('GNU-BASH-LANGUAGE-OK','FLOW-CHECK-OK','SCRIPT: functions ok'):
+        for marker in ('GNU-BASH-LANGUAGE-OK','GNU-BASH-NET-OK','FLOW-CHECK-OK','SCRIPT: functions ok'):
             assert marker in output, marker
         # QEMU's disconnected NIC logs DHCP retries to the same serial console.
         clean = re.sub(r'DHCP: (?:retransmit DISCOVER \(\d+\)|no response after retries, restarting DISCOVER)\r?\n','',output)
         assert 'type history' in clean, 'Readline keyboard echo missing'
-        print('PASS GNU Bash, GNU Readline interactive input, process substitutions, upstream casemod and posixpat, KyroOS shell scripts')
+        print('PASS GNU Bash, GNU Readline interactive input, process substitutions, TCP/IPv4 and UDP/IPv4+IPv6 echo, failed TCP connection, upstream casemod and posixpat, KyroOS shell scripts')
 
 
 if __name__ == '__main__':

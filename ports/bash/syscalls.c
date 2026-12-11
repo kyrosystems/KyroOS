@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -25,6 +27,48 @@ static long native(long nr, long a, long b, long c, long d, long e, long f)
     __asm__ volatile ("int $0x80" : "+a"(nr) : "D"(a), "S"(b), "d"(c),
                       "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory", "cc");
     return nr;
+}
+
+/* IPv4 addresses in the native socket ABI are host-order integers. Ports
+   and the sixteen IPv6 address bytes use network order in both ABIs. */
+int kyro_musl_dns4(const char *name, unsigned char addr[4])
+{
+    long ip = native(SYS_DNS_RESOLVE,(long)name,0,0,0,0,0);
+    if (ip <= 0) return 0;
+    uint32_t network_ip = htonl((uint32_t)ip);
+    memcpy(addr,&network_ip,sizeof(network_ip));
+    return 1;
+}
+
+static long open_socket(long family, long type, long protocol)
+{
+    if (type & SOCK_NONBLOCK) return -EOPNOTSUPP;
+    long kind = type & ~SOCK_CLOEXEC;
+    if (kind != SOCK_STREAM && kind != SOCK_DGRAM) return -ESOCKTNOSUPPORT;
+    long fd = native(SYS_SOCKET,family,kind,protocol,0,0,0);
+    if (fd >= 0 && (type & SOCK_CLOEXEC)) {
+        long rc = native(SYS_FCNTL,fd,F_SETFD,FD_CLOEXEC,0,0,0);
+        if (rc < 0) {
+            native(SYS_CLOSE,fd,0,0,0,0,0);
+            return rc;
+        }
+    }
+    return fd;
+}
+
+static long connect_socket(long fd, const struct sockaddr *addr, long len)
+{
+    if (!addr || len < (long)sizeof(addr->sa_family)) return -EINVAL;
+    if (addr->sa_family == AF_INET) {
+        struct sockaddr_in peer;
+        if (len < (long)sizeof(peer)) return -EINVAL;
+        memcpy(&peer,addr,sizeof(peer));
+        peer.sin_addr.s_addr = ntohl(peer.sin_addr.s_addr);
+        return native(SYS_CONNECT,fd,(long)&peer,sizeof(peer),0,0,0);
+    }
+    if (addr->sa_family != AF_INET6) return -EAFNOSUPPORT;
+    if (len < (long)sizeof(struct sockaddr_in6)) return -EINVAL;
+    return native(SYS_CONNECT,fd,(long)addr,sizeof(struct sockaddr_in6),0,0,0);
 }
 
 static long open_flags(long flags)
@@ -245,6 +289,10 @@ long kyro_musl_call(long n, long a, long b, long c, long d, long e, long f)
         if (!rc && old) *old = (struct kernel_action){.handler=out.handler,.flags=out.flags,.mask=out.mask};
         return rc;
     }
+    case SYS_socket:
+        return open_socket(a,b,c);
+    case SYS_connect:
+        return connect_socket(a,(void *)b,c);
     case SYS_select:
         return select_fds(a,(void *)b,(void *)c,(void *)d,(void *)e);
     case SYS_brk:

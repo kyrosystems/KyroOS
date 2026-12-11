@@ -10,6 +10,20 @@ bash /etc/flowcheck.sh
 
 Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The upstream `casemod` and `posixpat` suites are run against their reference outputs. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. Job control and asynchronous trap delivery require more kernel support. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
 
+## Bash network redirections
+
+With a line-oriented TCP echo service listening on port 7000 in the guest, run the following in Bash.
+
+```bash
+exec {fd}<>/dev/tcp/localhost/7000
+printf 'ping\n' >&"$fd"
+IFS= read -r -u "$fd" reply
+printf '%s\n' "$reply"
+exec {fd}>&-
+```
+
+Use `/dev/udp/HOST/PORT` for UDP. Bash accepts IPv4 addresses for both protocols and IPv6 addresses such as `/dev/udp/::1/7000` for UDP. You can also use host aliases from `/etc/hosts`, DNS names with IPv4 A records and service names from `/etc/services`. UDP delivers datagrams, so a short socket read can discard the rest of a datagram. Opening a UDP descriptor does not confirm that a peer is listening. A TCP redirection opens a plaintext stream. For HTTPS use a client that performs TLS verification.
+
 ## KyroOS sh
 
 The login shell implements the following scripting subset.

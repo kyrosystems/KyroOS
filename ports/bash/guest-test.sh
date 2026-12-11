@@ -28,6 +28,28 @@ exec {sink}>&-
 wait "$child"
 [[ $(</tmp/gnu-fd-output) == fd-output ]]
 printf '%s\n' 'GNU-BASH-PROCSUB-OK'
+/bin/bashnetecho &
+server=$!
+for ((i=0;i<8;i++)); do
+    [[ -e /tmp/bash-net-ready ]] && break
+    sleep 1
+done
+[[ -e /tmp/bash-net-ready ]]
+exec {net}<>/dev/tcp/localhost/bash-test-echo
+printf 'tcp-loopback\n' >&"$net"
+IFS= read -r -u "$net" reply
+[[ $reply == tcp-loopback ]]
+exec {net}>&-
+for address in 127.0.0.1/42512 ::1/42513; do
+    exec {net}<>"/dev/udp/$address"
+    printf 'U' >&"$net"
+    IFS= read -r -N 1 -u "$net" reply
+    [[ $reply == U ]]
+    exec {net}>&-
+done
+wait "$server"
+if (exec 3<>/dev/tcp/127.0.0.1/42512) 2>/dev/null; then exit 1; fi
+printf '%s\n' 'GNU-BASH-NET-OK'
 cd /etc
 for suite in casemod posixpat; do
     /bin/bash "./$suite.tests" > /tmp/gnu-output
