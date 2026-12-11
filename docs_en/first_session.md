@@ -19,7 +19,7 @@ Without SDL, use `python3 tests/console_smoke.py --user user --iso FILE.iso`. Th
 
 ## 2. Log in and verify the image
 
-Look for `SELFTEST_SUMMARY: 10/10` and `kyroos login:` on serial. Type `user` in the VM and press Enter. Live accounts have empty passwords. Use `root` for package and module changes. See [installed accounts](installer.md) for a disk image.
+Look for `SELFTEST_SUMMARY: 11/11` and `kyroos login:` on serial. Type `user` in the VM and press Enter. Live accounts have empty passwords. Use `root` for package and module changes. See [installed accounts](installer.md) for a disk image.
 
 ```sh
 whoami

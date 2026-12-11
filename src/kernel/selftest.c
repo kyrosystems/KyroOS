@@ -43,7 +43,7 @@ static void selftest_thread(void *arg) {
     thread_t *self = get_current_thread();
     if (self) { strncpy(self->name, "selftest", sizeof(self->name) - 1);
         self->name[sizeof(self->name) - 1] = '\0'; }
-    klog(LOG_INFO, "SELFTEST: starting (%d checks)", 10);
+    klog(LOG_INFO, "SELFTEST: starting (%d checks)", 11);
 
     /* T1: debugmode defaults OFF (debug logging floods the console and
        costs a framebuffer flush per syscall; enable via `debugmode on`). */
@@ -159,6 +159,14 @@ static void selftest_thread(void *arg) {
     }
 
     klog(LOG_INFO, "SELFTEST: done: %d passed, %d failed", passed, failures);
+    {
+        char out[] = ".....";
+        int ok = memcpy(out + 1, "abc", 3) == out + 1 &&
+                 memcpy(out + 2, "xyz", 0) == out + 2 &&
+                 memcmp(out, ".abc.", sizeof(out)) == 0;
+        st_report("memcpy_destination", ok, NULL);
+    }
+
     klog(LOG_INFO, "SELFTEST_SUMMARY: %d/%d", passed, passed + failures);
     thread_exit();
 }

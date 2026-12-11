@@ -4,9 +4,10 @@
 #include <stdint.h> // For uint8_t
 
 void *memcpy(void *dest, const void *src, size_t n) {
+  void *cursor = dest;
   __asm__ __volatile__("cld;"
                        "rep movsb"
-                       : "+D"(dest), "+S"(src), "+c"(n)
+                       : "+D"(cursor), "+S"(src), "+c"(n)
                        :
                        : "memory");
   return dest;
