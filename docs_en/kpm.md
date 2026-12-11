@@ -25,10 +25,10 @@ Use five required ASCII fields and an optional `depends` field, up to 512 bytes 
 
 ```ini
 id=kyro-demo
-version=1.0.0
+version=1.0.1
 type=bin
 source=/etc/shellcheck.sh
-sha256=d14e1b4f9dd5d314e75debbef0f1102290be209d0e5ee35dc9d09f57dabf429f
+sha256=8cbd46d43643a9f98970fb24b5366d7b775c754baec2b4f96f99333a04e5acda
 ```
 
 Use an ID of up to 48 characters from letters, digits, dot, underscore or hyphen. Avoid leading dots, leading hyphens and consecutive dots. A version is a label up to 31 characters. `type=bin` installs one executable at `/usr/local/bin/ID` with 0755 mode. `type=module` writes `/lib/modules/ID.ko` with 0644 mode. Load it explicitly with [insmod](lkm.md). The source is an absolute guest path or an HTTP(S) URL. Each payload is limited to 8 MiB.

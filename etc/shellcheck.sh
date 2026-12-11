@@ -46,8 +46,8 @@ if [ "$1" = demo ]; then
     say() { echo "$1"; } # replace an earlier definition
     value=$(say 'quoted }' | cat)
     test "$value" = "quoted }" || exit 20
-    recurse() { shift || return 42; recurse "$@"; }
-    recurse a b c d e f g h i > /dev/null
+    # Kyro sh limits function depth to eight calls.
+    sh -c 'recurse() { shift || return 42; recurse "$@"; }; recurse a b c d e f g h i' > /dev/null
     test "$?" -eq 2 || exit 21
     invalid_status() { return nope; }
     invalid_status > /dev/null

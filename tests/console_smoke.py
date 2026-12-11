@@ -368,11 +368,11 @@ def run(args, disk=None, phase='live'):
         enter('bash /etc/flowcheck.sh')
         wait_log('FLOW-CHECK-OK', 8)
         enter('kpm search demo')
-        wait_log('kyro-demo 1.0.0 [bin]', 5)
+        wait_log('kyro-demo 1.0.1 [bin]', 5)
         wait_log('kyro-script-demo 1.0.0 [bin]', 5)
         enter('kpm install kyro-demo')
         if args.user == 'root':
-            wait_log('kpm: installed kyro-demo 1.0.0 at /usr/local/bin/kyro-demo', 6)
+            wait_log('kpm: installed kyro-demo 1.0.1 at /usr/local/bin/kyro-demo', 6)
             enter('kyro-demo local')
             wait_log('SCRIPT: Kyro OS / local / 1', 6)
             enter('kpm verify kyro-demo')

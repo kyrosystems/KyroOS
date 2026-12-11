@@ -1,9 +1,21 @@
 # Shell and scripts
 
-`/bin/bash` is a compatibility entry for the KyroOS shell. The examples below exercise its supported syntax.
+The live image provides GNU Bash 5.3.20 at `/bin/bash` and the KyroOS login shell at `/bin/sh`. Use a Bash shebang for arrays, regular expressions, arithmetic loops, extended pattern matching or other Bash-specific syntax.
+
+```bash
+bash --version
+bash -c 'declare -A city=([kyiv]=UA); printf "%s\n" "${city[kyiv]}"'
+bash /etc/flowcheck.sh
+```
+
+Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The upstream `casemod` and `posixpat` suites are run against their reference outputs. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. Job control and asynchronous trap delivery require more kernel support. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
+
+## KyroOS sh
+
+The login shell implements the following scripting subset.
 
 ```sh
-bash /etc/shellcheck.sh demo
+sh /etc/shellcheck.sh demo
 export PROJECT="Kyro OS"
 sh -c 'echo "$PROJECT"'
 PATH=/usr/local/bin:/usr/bin:/bin
@@ -15,7 +27,7 @@ Run files via `sh file arg`, `bash file arg`, or an executable with `#!/bin/sh`,
 
 The parser supports quotes, escapes, comments, assignments, `export NAME=value`, `unset`, `$0` through `$9`, `$#`, `$?`, `$$`, `${NAME}`, simple command lists, multi-stage pipelines and redirection. Names containing a slash bypass PATH. The default is `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin`. Empty components are skipped. Use `./tool` for the current directory.
 
-Limits include 511 bytes per expanded line, 31 words, eight nested sources and 32 exported strings of at most 255 bytes. GNU Bash extensions, arrays and general compound statements are outside this subset.
+Limits include 511 bytes per expanded line, 31 words, eight nested sources and 32 exported strings of at most 255 bytes. Use `/bin/bash` for arrays and the full Bash grammar.
 
 
 ## Conditional commands in files

@@ -25,8 +25,11 @@ LIB_OBJS  = $(LIBC_OBJS) $(GFX_OBJS) $(TUI_OBJS) $(GL_OBJS) $(VK_OBJS) $(TLS_OBJ
 
 .PHONY: all clean $(APPS) libs
 
-all: libs $(APPS)
-	@cp $(BIN_DIR)/sh $(BIN_DIR)/bash
+all: libs $(APPS) bash-port
+
+.PHONY: bash-port
+bash-port:
+	@python3 ../ports/bash/build.py --output "$(BIN_DIR)/bash"
 
 libs: $(LIB_OBJS)
 

@@ -1,5 +1,5 @@
 id=kyro-demo
-version=1.0.0
+version=1.0.1
 type=bin
 source=/etc/shellcheck.sh
-sha256=4f93721753410f7817f132a5c98f5b2c92553fa681f8133fd5329e3b93fe2029
+sha256=8cbd46d43643a9f98970fb24b5366d7b775c754baec2b4f96f99333a04e5acda
