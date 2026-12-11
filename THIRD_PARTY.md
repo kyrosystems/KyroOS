@@ -35,3 +35,7 @@ The bundled Sectigo Public Server Authentication Root E46 is the 574-byte self-s
 GNU Bash 5.3.20 and GNU Readline are distributed under GPLv3 or later. The image carries the GNU and musl notices in /etc/bash-licenses. The [build recipe](ports/bash/README.md) identifies the source archive, official patches, private musl adaptation and scripts used to compile the static executable.
 
 Mesa 10.6.9 Gallium softpipe, the OpenGL state tracker, the GLSL compiler and OSMesa use the upstream Mesa licenses. Programs link the shared KyroOS port of musl 1.2.5 statically. The [Mesa recipe](ports/mesa/README.md) lists the exact archives, hashes and target changes. The image includes the notices in /etc/mesa-licenses.
+
+## BusyBox text utilities
+
+The image includes BusyBox 1.37.0 `awk`, `od`, `sed` and `tr` under GPL version 2. Component-specific attributions and the upstream license are included in `/etc/textutils-licenses`. The binaries use the native musl runtime. [Source archive, configuration and reproducible build](ports/textutils/README.md)

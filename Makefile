@@ -3,8 +3,10 @@ CC = $(TOOLCHAIN_PREFIX)gcc
 LD = ld
 AS = nasm
 
-ifeq ($(MAKECMDGOALS),mesa)
+ifneq ($(filter mesa textutils,$(MAKECMDGOALS)),)
+ifeq ($(filter-out mesa textutils,$(MAKECMDGOALS)),)
 KEEP_BUILD := 1
+endif
 endif
 
 # skip inc on run/clean
@@ -77,7 +79,11 @@ mesa: userspace
 	@mkdir -p build/isodir/bin
 	@cp build/ports/galliumcheck build/ports/galliumgears build/isodir/bin/
 
-iso: mesa modules $(BUILD_DIR)/kernel/kyroos.elf
+.PHONY: textutils
+textutils: mesa
+	@python3 ports/textutils/build.py $(TEXTUTILS_FLAGS)
+
+iso: textutils modules $(BUILD_DIR)/kernel/kyroos.elf
 	@printf "NAME=KyroOS\nVERSION=%s\nCODENAME=%s\nBUILD=%s\nPRETTY_NAME=KyroOS %s %s\n" \
 		"$(VERSION_TAG)" "$(CODENAME)" "$(BUILD_NUM)" "$(VERSION_TAG)" "$(CODENAME)" > etc/os-version
 	@mkdir -p $(BUILD_DIR)/isodir/boot/limine $(BUILD_DIR)/isodir/EFI/BOOT $(BUILD_DIR)/isodir/etc $(BUILD_DIR)/isodir/lib/modules
