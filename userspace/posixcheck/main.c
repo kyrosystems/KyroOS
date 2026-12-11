@@ -1,5 +1,6 @@
 #include <kyroolib.h>
 #include <errno.h>
+#include <dirent.h>
 #include <stdio.h>
 
 static int failures = 0;
@@ -60,6 +61,56 @@ static void test_command_io(void) {
           "shift keeps argument boundaries");
     check(shell_result("sh -c 'test \"$@\"' app a = a",0) &&
           shell_result("sh -c 'test \"$@\"' app a = b",1),"quoted positional argument list");
+}
+
+static void test_directory_streams(void) {
+    DIR *dir = opendir("/bin");
+    check(dir && fcntl(dirfd(dir), F_GETFD) == FD_CLOEXEC, "opendir sets close-on-exec");
+    if (!dir) return;
+    struct dirent first, indexed;
+    struct dirent *entry = readdir(dir);
+    bool ok = entry != NULL;
+    if (ok) first = *entry;
+    long next = telldir(dir);
+    check(ok && next > 0 && kyro_readdir_at(dirfd(dir), 0, &indexed) == 1 &&
+          !strcmp(first.d_name, indexed.name) && first.d_ino == indexed.ino &&
+          telldir(dir) == next, "directory stream and indexed ABI agree");
+
+    int alias = dup(dirfd(dir));
+    DIR *peer = fdopendir(alias);
+    entry = peer ? readdir(peer) : NULL;
+    struct dirent second;
+    if (entry) second = *entry;
+    ok = entry && peer && dirfd(peer) == alias && telldir(dir) == telldir(peer) &&
+         telldir(dir) > next;
+    seekdir(dir, next);
+    entry = readdir(dir);
+    check(ok && entry && !strcmp(entry->d_name, second.d_name) &&
+          entry->d_ino == second.d_ino, "fdopendir shares cursor and seekdir restores entry");
+    if (peer) closedir(peer);
+    else if (alias >= 0) close(alias);
+
+    rewinddir(dir);
+    entry = readdir(dir);
+    check(next > 0 && entry && !strcmp(first.d_name, entry->d_name) &&
+          first.d_ino == entry->d_ino, "rewinddir restores first entry");
+    rewinddir(dir);
+    bool found_sh = false;
+    errno = EDOM;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, "sh")) found_sh = true;
+    }
+    check(found_sh && errno == EDOM && !readdir(dir) && errno == EDOM,
+          "readdir preserves errno at end of directory");
+    int fd = dirfd(dir);
+    check(closedir(dir) == 0 && fcntl(fd, F_GETFD) == -1 && errno == EBADF,
+          "closedir releases descriptor");
+    fd = open("/bin/sh", O_RDONLY);
+    check(fd >= 0 && !fdopendir(fd) && errno == ENOTDIR && !close(fd) &&
+          !fdopendir(-1) && errno == EBADF &&
+          !opendir("/bin/sh") && errno == ENOTDIR &&
+          !opendir("/bin/.missing-dirent-test") && errno == ENOENT,
+          "directory open errors preserve caller's descriptor");
 }
 
 static void test_at(void) {
@@ -331,6 +382,7 @@ int main(int argc, char **argv) {
     }
     check(waitpid(getpid(), &status, WNOHANG) == -1, "cannot wait for self");
     test_at();
+    test_directory_streams();
     test_command_io();
     print_flush();
     // Console marker lets the host test observe results even under redirection

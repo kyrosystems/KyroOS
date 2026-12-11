@@ -108,8 +108,9 @@
 #define SYS_FACCESSAT 98
 #define SYS_FCHMODAT 99
 #define SYS_FCHOWNAT 100
+#define SYS_READDIR_NEXT 101
 
-#define KYROOS_NR_SYSCALLS 101
+#define KYROOS_NR_SYSCALLS 102
 
 /* impl flags: 1 = fully implemented, 0 = partial/not implemented */
 #define SYS_EXIT_IMPL 1
@@ -213,5 +214,6 @@
 #define SYS_FACCESSAT_IMPL 0
 #define SYS_FCHMODAT_IMPL 0
 #define SYS_FCHOWNAT_IMPL 0
+#define SYS_READDIR_NEXT_IMPL 1
 
 #endif /* SYSNUM_H */

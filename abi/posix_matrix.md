@@ -9,6 +9,7 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 | Descriptors | `open`, `close`, `dup`, `dup2`, `fcntl`, close on exec | Only duplication, descriptor flags and reading file flags in fcntl. No record locks. |
 | I/O | `read`, `write`, `lseek`, `pread`, `pwrite`, `readv`, `writev` | Positioned and vector paths target regular files. Up to 16 vectors and 1 MiB per vector call. |
 | Namespace | `stat`, `fstat`, `access`, chmod/chown families, `rename`, `truncate`, `ftruncate`, `unlink` | Rename and resize target regular files on live and checkpointed KyroFS. Hard links and symbolic links are missing. |
+| Directory streams | `opendir`, `fdopendir`, `readdir`, `closedir`, `dirfd`, `telldir`, `seekdir`, `rewinddir` | Native filesystems supply names and inode numbers. Ordered cookies are meaningful only on their originating stream. |
 | Directory-relative operations | `openat`, `fstatat`, `mkdirat`, `unlinkat`, `renameat`, `faccessat`, `fchmodat`, `fchownat` | KyroFS supports regular-file rename. No directory rename, link, symlink, timestamp or execution variants. |
 | Streams | `getline`, `getdelim`, `fileno`, `popen`, `pclose`, `system` | Native shell syntax and selected stream modes. Full stdio and signal semantics remain open. |
 | Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, simplified device readiness, select via poll without urgent data, no signal-aware pselect or ppoll. |
@@ -44,6 +45,34 @@ if (dir >= 0) {
 - `faccessat` checks real user and group IDs by default. `AT_EACCESS` selects effective IDs. `fchmodat` permits the owner or root to update rwx bits. `fchownat` requires root and accepts `UINT32_MAX` to preserve either ID.
 - `unlinkat` takes zero for a file and `AT_REMOVEDIR` for an empty directory. An open directory survives removal until its last descriptor closes. Creating entries in the removed directory fails with `ENOENT`.
 - A missing descriptor yields `EBADF` for a relative path, a regular file used as a base yields `ENOTDIR` and a directory without search permission yields `EACCES`. The libc wrappers return `-1` and set `errno` on failure.
+
+## Reading a directory
+
+Include `<dirent.h>` to enumerate the entries supplied by a filesystem. Each stream owns its result buffer. Copy the name before reading the next entry from that stream. Use `errno` to distinguish a read error from the end of the directory.
+
+```c
+#include <dirent.h>
+#include <errno.h>
+
+int count_entries(const char *path) {
+    DIR *dir = opendir(path);
+    if (!dir) return -1;
+    int count = 0;
+    errno = 0;
+    while (readdir(dir)) ++count;
+    int read_error = errno;
+    if (closedir(dir) < 0) return -1;
+    if (read_error) {
+        errno = read_error;
+        return -1;
+    }
+    return count;
+}
+```
+
+`opendir` sets close-on-exec. `fdopendir` takes ownership of a directory descriptor on success and preserves its close-on-exec setting. `dirfd` exposes the descriptor for calls such as `openat`. Use `telldir` and `seekdir` to save and restore a position on the same stream, or `rewinddir` to return to its start. Duplicates of a descriptor share the underlying position. Open the directory twice for independent scans. The filesystem determines entry order and whether it stores `.` and `..` explicitly.
+
+Native programs including only `<kyroolib.h>` retain the indexed `readdir(fd, index, out)` interface. Code including both headers can use the explicit `kyro_readdir_at` name for indexed reads. Indexed reads leave the stream position unchanged.
 
 ## Reproduce
 

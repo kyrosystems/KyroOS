@@ -4,13 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MAX_FILENAME_LEN 256
-
-// Define structs first to avoid warnings
-struct dirent {
-  char name[MAX_FILENAME_LEN];
-  uint32_t ino;
-};
+#include "dirent_abi.h"
 
 struct stat {
     uint32_t st_size; // size of file in bytes

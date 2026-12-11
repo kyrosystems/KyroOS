@@ -48,7 +48,7 @@ static inline uint64_t _syscall6(uint64_t num, uint64_t a1, uint64_t a2,
 }
 
 /* POSIX-style wrapper: kernel returns -errno; sets errno, returns -1. */
-extern int errno;
+#include <errno.h>
 void __set_errno(int err_code);
 static inline long _sys(long num, long a1, long a2, long a3,
                         long a4, long a5, long a6) {
@@ -431,7 +431,11 @@ static inline int unlink(const char *path) {
 static inline int rmdir(const char *path) {
   return (int)syscall(SYS_RMDIR, (uint64_t)path, 0, 0);
 }
-static inline int readdir(int fd, int index, struct dirent *dir_entry) {
+/* Historical indexed form used by programs including only kyroolib.h. */
+#ifndef KYRO_DIRENT_H
+#define readdir kyro_readdir_at
+#endif
+static inline int kyro_readdir_at(int fd, int index, struct dirent *dir_entry) {
   return (int)syscall(SYS_READDIR, (uint64_t)fd, (uint64_t)index, (uint64_t)dir_entry);
 }
 static inline int create(const char *path) {

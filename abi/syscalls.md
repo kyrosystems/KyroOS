@@ -107,5 +107,6 @@ and returns `-1`.
 | 98 | `faccessat` | `int` | `int dirfd, const char* path, int mode, int flags` | - | partial | Real credentials by default or AT_EACCESS |
 | 99 | `fchmodat` | `int` | `int dirfd, const char* path, uint32_t mode, int flags` | - | partial | Owner or root, rwx permission bits |
 | 100 | `fchownat` | `int` | `int dirfd, const char* path, uint32_t uid, uint32_t gid, int flags` | - | partial | Root only, UINT32_MAX leaves the corresponding ID unchanged |
+| 101 | `readdir_next` | `int` | `int fd, struct dirent* out` | - | yes | Read the next directory entry at the shared descriptor offset (1=entry, 0=end) |
 
 Statuses: `yes` = implemented and covered by tests; `partial` = implemented with documented gaps; `no` = reserved number, planned work (never reallocate).

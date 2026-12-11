@@ -356,37 +356,33 @@ static void sys_mkdir(struct registers *r) {
   r->rax = vfs_mkdir(p.parent, p.name, at ? r->rdx & 0777 : 0777);
 }
 
-static void sys_readdir(struct registers *regs) {
-  // A userspace descriptor must never be treated as a kernel pointer.
-  vfs_node_t *node = NULL;
-  uint64_t rd = regs->rdi;
-  if (rd < MAX_FILES) {
-    thread_t *t = get_current_thread();
-    if (!t || t->fd_table[rd].type != FD_TYPE_FILE ||
-        !t->fd_table[rd].data.file.node) { regs->rax = -EBADF; return; }
-    node = t->fd_table[rd].data.file.node;
-    if (!(node->flags & VFS_DIRECTORY)) { regs->rax = -ENOTDIR; return; }
+static void sys_readdir(struct registers *r) {
+  bool advance = r->rax == SYS_READDIR_NEXT;
+  thread_t *t = get_current_thread();
+  if (!t || r->rdi >= MAX_FILES) { r->rax = -EBADF; return; }
+  fd_entry_t *fd = &t->fd_table[r->rdi];
+  if (fd->type != FD_TYPE_FILE || !fd->data.file.node) { r->rax = -EBADF; return; }
+  vfs_node_t *node = fd->data.file.node;
+  if (!(node->flags & VFS_DIRECTORY)) { r->rax = -ENOTDIR; return; }
+  uint64_t index = advance ? FD_OFFSET(*fd) : (uint32_t)r->rsi;
+  if (index > UINT32_MAX) { r->rax = -EOVERFLOW; return; }
+  struct dirent *out = (void *)(advance ? r->rsi : r->rdx);
+  if (validate_user_write(out, sizeof(*out))) { r->rax = -EFAULT; return; }
+
+  struct dirent entry = {0};
+  int rc;
+  if (advance) {
+    if (!(fd->data.file.flags & O_RDONLY)) { r->rax = -EBADF; return; }
+    rc = node->readdir ? node->readdir(node, (uint32_t)index, &entry) : -EOPNOTSUPP;
   } else {
-    regs->rax = -EBADF;
-    return;
+    rc = vfs_readdir(node, (uint32_t)index, &entry);
   }
-  uint32_t index = (uint32_t)regs->rsi;
-  struct dirent *dir_entry =
-      (struct dirent *)regs->rdx; // Third argument for dirent buffer
-
-  if (validate_user_write(dir_entry, sizeof(struct dirent)) != 0) {
-      regs->rax = (uint64_t)-1;
-      return;
+  if (rc > 0) {
+    entry.name[sizeof(entry.name)-1] = '\0';
+    if (copy_to_user(out, &entry, sizeof(entry))) { r->rax = -EFAULT; return; }
+    if (advance) ++FD_OFFSET(*fd);
   }
-
-  if (!node) {
-    node = vfs_root;
-  }
-
-
-  regs->rax = vfs_readdir(
-      node, index,
-      dir_entry); // vfs_readdir now returns int (1 for success, 0 for end)
+  r->rax = rc;
 }
 
 static void sys_unlink(struct registers *r) {
@@ -2356,6 +2352,7 @@ void syscall_init() {
   syscall_table[SYS_STAT] = sys_stat; // New syscall
   syscall_table[SYS_MKDIR] = sys_mkdir;
   syscall_table[SYS_READDIR] = sys_readdir;
+  syscall_table[SYS_READDIR_NEXT] = sys_readdir;
   syscall_table[SYS_UNLINK] = sys_unlink;
   syscall_table[SYS_RMDIR] = sys_unlink; // New syscall
   // syscall_table[SYS_CREATE] = sys_create; // Removed, functionality in

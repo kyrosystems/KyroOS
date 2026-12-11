@@ -11,7 +11,7 @@ APPS = $(patsubst %/main.c,%,$(wildcard */main.c))
 BIN_DIR = ../build/isodir/bin
 
 # Library objects
-LIBC_OBJS = lib/libc/utc.o lib/libc/account.o lib/monocypher/monocypher.o lib/libc/posix.o lib/libc/chk.o lib/libc/errno.o lib/libc/print.o lib/libc/puts.o \
+LIBC_OBJS = lib/libc/dirent.o lib/libc/utc.o lib/libc/account.o lib/monocypher/monocypher.o lib/libc/posix.o lib/libc/chk.o lib/libc/errno.o lib/libc/print.o lib/libc/puts.o \
             lib/libc/stdlib.o lib/libc/string.o lib/libc/strlen.o lib/libc/dns.o lib/libc/inet.o lib/libc/math.o lib/libc/stdio.o
 GFX_OBJS  = $(patsubst %.c,%.o,$(wildcard lib/kyroos_gfx/*.c))
 TUI_OBJS  = $(patsubst %.c,%.o,$(wildcard lib/tui/*.c))

@@ -1,6 +1,12 @@
 #ifndef ERRNO_H
 #define ERRNO_H
 
+#ifndef __cplusplus
+extern int errno;
+#else
+extern "C" int errno;
+#endif
+
 // POSIX-like error codes
 #define EPERM        1  /* Operation not permitted */
 #define ENOENT       2  /* No such file or directory */
