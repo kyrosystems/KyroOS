@@ -50,6 +50,15 @@ done
 wait "$server"
 if (exec 3<>/dev/tcp/127.0.0.1/42512) 2>/dev/null; then exit 1; fi
 printf '%s\n' 'GNU-BASH-NET-OK'
+/bin/jobcheck || { echo "native job test failed: $?"; exit 1; }
+trap 'seen=ok' USR1
+seen=no
+parent=$$
+( kill -USR1 "$parent" ) &
+wait "$!" || :
+[[ $seen == ok ]]
+trap - USR1
+printf '%s\n' 'GNU-BASH-TRAP-OK'
 cd /etc
 for suite in casemod posixpat; do
     /bin/bash "./$suite.tests" > /tmp/gnu-output

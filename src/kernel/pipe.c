@@ -8,18 +8,8 @@
 #include "signal.h"
 
 
-// Child exits record SIGCHLD even after a successful wait. Its default
-// disposition is ignore, so it must not poison later blocking pipe I/O.
 static int interrupted(thread_t *t) {
-  if (!t || t->state == THREAD_DEAD) return 1;
-  uint32_t pending = t->sig_pending & ~t->sig_mask;
-  if (t->sig_handlers[SIGCHLD] == SIG_DFL) pending &= ~(1u << SIGCHLD);
-  while (pending) {
-    unsigned sig = __builtin_ctz(pending);
-    if (t->sig_handlers[sig] != SIG_IGN) return 1;
-    pending &= pending - 1;
-  }
-  return 0;
+  return !t || t->state == THREAD_DEAD || (t->sig_pending & ~t->sig_mask);
 }
 
 pipe_t *pipe_create(void) {
@@ -71,7 +61,7 @@ long pipe_read(pipe_t *pipe, void *buf, size_t count) {
     }
     waitqueue_add(&pipe->read_queue, current);
     spinlock_release(&pipe->lock);
-    schedule(); // Block until data available
+    schedule(); // Block until data or a signal arrives
     spinlock_acquire(&pipe->lock);
     current = get_current_thread();
     if (interrupted(current)) {
@@ -135,7 +125,7 @@ long pipe_write(pipe_t *pipe, const void *buf, size_t count) {
       }
       waitqueue_add(&pipe->write_queue, current);
       spinlock_release(&pipe->lock);
-      schedule(); // Block until space available
+      schedule(); // Block until space or a signal is available
       spinlock_acquire(&pipe->lock);
       current = get_current_thread();
       if (interrupted(current)) {

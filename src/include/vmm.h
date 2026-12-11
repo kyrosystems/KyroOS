@@ -52,6 +52,7 @@ typedef struct {
 
 // Userspace stack definitions
 #define USER_STACK_TOP 0x00007FFFFFFFF000ULL
+#define USER_SIGTRAMP USER_STACK_TOP
 #define USER_STACK_SIZE (32 * PAGE_SIZE) // 128KB userspace stack (optimized RAM)
 
 extern pml4_t *kernel_pml4; // Declared here, defined in vmm.c

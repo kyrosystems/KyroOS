@@ -12,6 +12,7 @@
 #include "procinfo.h" // shared kernel/userspace introspection structs
 #include "socket.h" // For sockaddr_in
 #include "signal.h"
+#include "tty_io.h"
 
 // Standard open flags (simplified)
 #define O_RDONLY    0x0001 // Open for reading only
@@ -636,6 +637,20 @@ static inline int fork(void) {
 static inline int kill(uint32_t pid, int sig) {
   return (int)_sys(SYS_KILL, pid, sig, 0, 0, 0, 0);
 }
+static inline int getpgid(int pid) {
+  return (int)_sys(SYS_GETPGID, pid, 0, 0, 0, 0, 0);
+}
+static inline int getpgrp(void) { return getpgid(0); }
+static inline int setpgid(int pid, int pgid) {
+  return (int)_sys(SYS_SETPGID, pid, pgid, 0, 0, 0, 0);
+}
+static inline int tcgetpgrp(int fd) {
+  int pgid;
+  return _sys(SYS_IOCTL, fd, TIOCGPGRP, (long)&pgid, 0, 0, 0) < 0 ? -1 : pgid;
+}
+static inline int tcsetpgrp(int fd, int pgid) {
+  return (int)_sys(SYS_IOCTL, fd, TIOCSPGRP, (long)&pgid, 0, 0, 0);
+}
 static inline int sigaction(int sig, const struct sigaction *act, struct sigaction *oldact) {
   return (int)_sys(SYS_SIGACTION, sig, (long)act, (long)oldact, 0, 0, 0);
 }
@@ -695,6 +710,13 @@ static inline int pci_list(struct pci_dev_info *buf, size_t max_entries) {
 
 // POSIX extensions (waitpid, execve, pipe, mmap, munmap, gethostname, sethostname)
 #define WNOHANG 1
+#define WUNTRACED 2
+#define WCONTINUED 8
+#define WIFSTOPPED(s) (((s) & 255) == 127)
+#define WSTOPSIG(s) (((s) >> 8) & 255)
+#define WIFCONTINUED(s) ((s) == 0xffff)
+#define WIFSIGNALED(s) (((s) & 127) != 0 && ((s) & 127) != 127)
+#define WTERMSIG(s) ((s) & 127)
 #define WIFEXITED(status) (((status) & 0x7F) == 0)
 #define WEXITSTATUS(status) (((status) >> 8) & 0xFF)
 

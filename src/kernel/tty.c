@@ -1,4 +1,6 @@
 #include "tty.h"
+#include "devfs.h"
+#include "errno.h"
 #include "event.h"
 #include "fb.h" // Include framebuffer header
 #include "heap.h"
@@ -26,81 +28,12 @@ uint32_t tty_read(vfs_node_t *node, uint64_t offset, uint32_t size,
     return 0;
   }
 
-  event_t ev;
-  while (1) {
-    thread_t *cur = get_current_thread();
-    if (cur && (cur->state == THREAD_DEAD || (cur->sig_pending & (1 << 2)))) {
-      if (cur->state != THREAD_DEAD && cur->sig_handlers[2] == SIG_DFL) {
-        cur->exit_status = 130;
-        if (console_focus == cur) console_focus = NULL;
-        fb_release_graphics_owner(cur->id);
-        thread_exit();
-      }
-      return 0;
-    }
-
-    if (console_focus && console_focus != cur) {
-      thread_sleep(1);
-      continue;
-    }
-
-    if (event_pop(&ev)) {
-      if (ev.type == EVENT_KEY_DOWN) {
-        char c = (char)ev.data1;
-        if (c == 3) { // Ctrl+C: Send SIGINT
-          extern thread_t *scheduler_find_thread(uint64_t pid);
-          thread_t *target = console_focus;
-          if (target && scheduler_find_thread(target->id) != target) {
-            console_focus = NULL;
-            target = NULL;
-          }
-          if (!target) target = cur;
-          if (target && target->id > 1 && target->state != THREAD_DEAD) {
-            bool is_shell = (strcmp(target->name, "sh") == 0 ||
-                             strcmp(target->name, "/bin/sh") == 0 ||
-                             strcmp(target->name, "init") == 0 ||
-                             target->id <= 2);
-            if (!is_shell) {
-              if (target->sig_handlers[2] == SIG_IGN) {
-                // Ignored
-              } else if (target->sig_handlers[2] != SIG_DFL) {
-                target->sig_pending |= (1 << 2);
-                klog_print_str("^C\n", true);
-                if (target == cur) return 0;
-                continue;
-              } else {
-                klog_print_str("^C\n", true);
-                if (target == cur) {
-                  cur->exit_status = 130;
-                  if (console_focus == cur) console_focus = NULL;
-                  fb_release_graphics_owner(cur->id);
-                  thread_exit();
-                }
-                target->sig_pending |= (1 << 2);
-                target->exit_status = 130;
-                target->state = THREAD_DEAD;
-                if (target->parent_id) {
-                  thread_t *parent = scheduler_find_thread(target->parent_id);
-                  if (parent) parent->sig_pending |= (1 << 17);
-                }
-                if (console_focus == target) console_focus = NULL;
-                fb_release_graphics_owner(target->id);
-                continue;
-              }
-              klog_print_str("^C\n", true);
-            }
-          }
-          buffer[0] = c;
-          return 1;
-        }
-        if (c) {
-          buffer[0] = c;
-          return 1;
-        }
-      }
-    }
+  thread_t *cur = get_current_thread();
+  while (console_focus && console_focus != cur && !tty_foreground_group) {
+    if (cur && (cur->sig_pending & ~cur->sig_mask)) return (uint32_t)-EINTR;
     thread_sleep(1);
   }
+  return console_read(node,offset,size,buffer);
 }
 
 uint32_t tty_write(vfs_node_t *node, uint64_t offset, uint32_t size,

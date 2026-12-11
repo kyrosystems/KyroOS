@@ -9,6 +9,7 @@
 #include "uaccess.h"
 #include "event.h"
 #include "thread.h"
+#include "scheduler.h"
 
 typedef struct devfs_entry {
   char name[MAX_FILENAME_LEN];
@@ -38,6 +39,26 @@ uint32_t console_write(vfs_node_t *node, uint64_t offset, uint32_t size,
 
 static int console_ioctl(vfs_node_t *node, int request, void *arg) {
   (void)node;
+  if (request == TIOCGPGRP || request == TIOCSPGRP) {
+    thread_t *t = get_current_thread();
+    if (!t || !t->sid || (tty_session && tty_session != t->sid)) return -ENOTTY;
+    if (request == TIOCGPGRP) {
+      int group = tty_foreground_group ? tty_foreground_group : (int)t->pgid;
+      return copy_to_user(arg,&group,sizeof(group)) ? -EFAULT : 0;
+    }
+    int group;
+    if (copy_from_user(&group,arg,sizeof(group))) return -EFAULT;
+    if (group <= 0) return -EINVAL;
+    if (!scheduler_group_exists(t->sid,group)) return -EPERM;
+    if (tty_foreground_group && tty_foreground_group != (int)t->pgid &&
+        !(t->sig_mask & SIGBIT(SIGTTOU)) && t->sig_handlers[SIGTTOU] != SIG_IGN) {
+      scheduler_signal(0,SIGTTOU,false);
+      return -EINTR;
+    }
+    tty_foreground_group = group;
+    tty_session = t->sid;
+    return 0;
+  }
   if (request != TIOCGWINSZ) return -ENOTTY;
   struct winsize size;
   console_winsize(&size);
@@ -55,8 +76,17 @@ uint32_t console_read(vfs_node_t *node, uint64_t offset, uint32_t size,
   if (size == 0 || !buffer) return 0;
   thread_t *t = get_current_thread();
   if (t && t->state == THREAD_DEAD) return 0;
-  buffer[0] = (uint8_t)keyboard_get_char_blocking();
-  return 1;
+  for (;;) {
+    if (t && (t->sig_pending & ~t->sig_mask)) return (uint32_t)-EINTR;
+    if (t && tty_foreground_group && t->sid == tty_session && t->pgid != (uint64_t)tty_foreground_group) {
+      if ((t->sig_mask & SIGBIT(SIGTTIN)) || t->sig_handlers[SIGTTIN] == SIG_IGN) return (uint32_t)-EIO;
+      scheduler_signal(0,SIGTTIN,false);
+      return (uint32_t)-EINTR;
+    }
+    char c = keyboard_get_char();
+    if (c) { buffer[0] = (uint8_t)c; return 1; }
+    thread_sleep(1);
+  }
 }
 
 uint32_t urandom_read(vfs_node_t *node, uint64_t offset, uint32_t size,

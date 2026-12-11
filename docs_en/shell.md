@@ -8,7 +8,18 @@ bash -c 'declare -A city=([kyiv]=UA); printf "%s\n" "${city[kyiv]}"'
 bash /etc/flowcheck.sh
 ```
 
-Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The upstream `casemod` and `posixpat` suites are run against their reference outputs. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. Job control and asynchronous trap delivery require more kernel support. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
+Bash runs static x86-64 code with its own musl runtime. The guest regression suite checks indexed and associative arrays, Bash regex captures, extended pattern matching, pipelines, external commands, exit status, globbing and file redirection. The upstream `casemod` and `posixpat` suites are run against their reference outputs. Bash supports both `<(command)` and `>(command)` via /dev/fd. Type `bash` to open an interactive GNU Readline prompt. The [build and test recipe](../ports/bash/README.md) lists the supported configuration.
+
+## Controlling jobs
+
+Run `bash` at the login prompt and start a command. Press Ctrl-Z to stop its foreground process group. Use `jobs` to see the job number and status, `bg %1` to continue job 1 in the background and `fg %1` to return it to the terminal. Ctrl-C interrupts the foreground group. To observe an asynchronous signal from another process, run this Bash script.
+
+```bash
+trap 'echo USR1' USR1
+parent=$$
+( kill -USR1 "$parent" ) &
+wait "$!" || :
+```
 
 ## Bash network redirections
 

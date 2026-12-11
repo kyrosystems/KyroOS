@@ -65,6 +65,14 @@ typedef enum {
     THREAD_DEAD
 } thread_state_t;
 
+/* Only ring-3 return states enter this stack. User code never writes it. */
+typedef struct {
+  struct registers regs;
+  uint64_t return_sp;
+  uint32_t mask;
+  uint8_t fpu[512] __attribute__((aligned(16)));
+} user_signal_context_t;
+
 typedef struct thread {
   uint64_t id;
   thread_state_t state;
@@ -90,6 +98,16 @@ typedef struct thread {
   uint64_t wake_ticks;   // wake tick for timed sleep (0 = not sleeping)
   char cwd[MAX_FILENAME_LEN]; // current working directory (path text)
   sighandler_t sig_handlers[32]; // POSIX signal handlers
+  uint32_t action_masks[32], action_flags[32];
+  uint64_t pgid, sid;
+  bool execed, stopped;
+  int stop_event, continue_event, exit_signal;
+  unsigned signal_depth;
+  user_signal_context_t signal_stack[4];
+  bool suspended_mask;
+  uint32_t original_mask;
+  struct wait_queue *waiting_on;
+  struct thread *wait_next;
   uint32_t sig_pending;          // Pending signal bitmask
   uint32_t sig_mask;             // Blocked signal bitmask
   uint8_t fpu_state[512] __attribute__((aligned(16))); // x87, MXCSR and SSE context

@@ -16,6 +16,15 @@ void scheduler_print_threads(); // New function for 'ps' command
 // consume console events (it would steal e.g. 'q' from sysmon). Set by
 // thread_create_userspace, cleared by the scheduler reaper on exit.
 extern thread_t *console_focus;
+thread_t *scheduler_find_thread(uint64_t pid);
+int scheduler_signal(int pid, int sig, bool terminal);
+int scheduler_setpgid(int pid, int pgid);
+bool scheduler_group_exists(uint64_t sid, int pgid);
+extern int tty_foreground_group;
+extern uint64_t tty_session;
+void signal_queue(thread_t *t, int sig);
+void signal_to_user(struct registers *regs);
+void sys_sigreturn(struct registers *regs);
 int scheduler_waitpid(uint64_t target_pid, int *status_out, int options);
 
 #endif // SCHEDULER_H

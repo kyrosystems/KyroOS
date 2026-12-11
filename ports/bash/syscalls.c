@@ -230,6 +230,10 @@ long kyro_musl_call(long n, long a, long b, long c, long d, long e, long f)
     case SYS_fork: nr = SYS_FORK; break;
     case SYS_execve: nr = SYS_EXEC_IMAGE; break;
     case SYS_wait4: nr = SYS_WAITPID; break;
+    case SYS_getpgrp: return native(SYS_GETPGID,0,0,0,0,0,0);
+    case SYS_getpgid: nr = SYS_GETPGID; break;
+    case SYS_setpgid: nr = SYS_SETPGID; break;
+    case SYS_rt_sigsuspend: return native(SYS_SIGSUSPEND,*(uint64_t *)a << 1,0,0,0,0,0);
     case SYS_kill: nr = SYS_KILL; break;
     case SYS_poll: nr = SYS_POLL; break;
     case SYS_mmap: nr = SYS_MMAP; break;
@@ -267,7 +271,7 @@ long kyro_musl_call(long n, long a, long b, long c, long d, long e, long f)
     case SYS_set_tid_address:
         return native(SYS_GETPID,0,0,0,0,0,0);
     case SYS_ioctl:
-        if (b == TIOCGWINSZ) return native(SYS_IOCTL,a,b,c,0,0,0);
+        if (b == TIOCGWINSZ || b == TIOCGPGRP || b == TIOCSPGRP) return native(SYS_IOCTL,a,b,c,0,0,0);
         return -ENOTTY;
     case SYS_prlimit64:
         if ((a && a != native(SYS_GETPID,0,0,0,0,0,0)) || c || !d || b != RLIMIT_NOFILE)
@@ -276,17 +280,18 @@ long kyro_musl_call(long n, long a, long b, long c, long d, long e, long f)
         return 0;
     case SYS_rt_sigprocmask: {
         uint32_t old = 0;
-        long rc = native(SYS_SIGPROCMASK,a,b,(long)&old,0,0,0);
-        if (!rc && c) *(uint64_t *)c = old;
+        uint32_t mask = b ? *(const uint64_t *)b << 1 : 0;
+        long rc = native(SYS_SIGPROCMASK,a,b ? (long)&mask : 0,(long)&old,0,0,0);
+        if (!rc && c) *(uint64_t *)c = old >> 1;
         return rc;
     }
     case SYS_rt_sigaction: {
         struct kernel_action { long handler, flags, restorer; uint64_t mask; };
         struct kyro_action { long handler; uint32_t mask, flags; } in, out;
         struct kernel_action *act = (void *)b, *old = (void *)c;
-        if (act) in = (struct kyro_action){act->handler,act->mask,act->flags};
+        if (act) in = (struct kyro_action){act->handler,act->mask << 1,act->flags & ~0x04000000UL /* Linux SA_RESTORER */};
         long rc = native(SYS_SIGACTION,a,act ? (long)&in : 0,old ? (long)&out : 0,0,0,0);
-        if (!rc && old) *old = (struct kernel_action){.handler=out.handler,.flags=out.flags,.mask=out.mask};
+        if (!rc && old) *old = (struct kernel_action){.handler=out.handler,.flags=out.flags,.mask=out.mask >> 1};
         return rc;
     }
     case SYS_socket:

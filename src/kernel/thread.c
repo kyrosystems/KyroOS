@@ -1,6 +1,7 @@
 #define KYRO_KERNEL_DISPLAY
 #include "display.h"
 #include "thread.h"
+#include "sysnum.h"
 #include "heap.h"
 #include "isr.h"
 #include "kstring.h"
@@ -125,6 +126,17 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
   }
   uint64_t *user_argv = NULL;
   if (mapped != USER_STACK_SIZE) goto fail_cleanup;
+  /* One RX page above the stack for returning from signal handlers. */
+  void *tramp = pmm_alloc_page();
+  if (!tramp) goto fail_cleanup;
+  uint8_t *code = vmm_phys_to_virt(tramp);
+  memset(code, 0, PAGE_SIZE);
+  /* mov eax, SYS_SIGRETURN; int 0x80; ud2 */
+  code[0] = 0xb8;
+  uint32_t call = SYS_SIGRETURN;
+  memcpy(code + 1, &call, sizeof(call));
+  code[5] = 0xcd; code[6] = 0x80; code[7] = 0x0f; code[8] = 0x0b;
+  vmm_map_page(pml4, (void *)USER_SIGTRAMP, tramp, PAGE_PRESENT | PAGE_USER);
   if (thread) {
     thread->user_stack_base = (void *)stack_base;
     thread->stack = kmalloc(KERNEL_STACK_SIZE);
@@ -195,6 +207,9 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
     self->name[sizeof(self->name)-1] = 0;
     for (int i = 0; i < 32; ++i)
       if (self->sig_handlers[i] != SIG_IGN) self->sig_handlers[i] = SIG_DFL;
+    self->signal_depth = 0;
+    self->suspended_mask = false;
+    self->execed = true;
     thread_init_fpu(self);
     __asm__ volatile("fxrstor (%0)" :: "r"(self->fpu_state) : "memory");
     vmm_switch_address_space(pml4);
@@ -225,6 +240,8 @@ thread_t *thread_create_userspace(uint64_t entry_point, pml4_t *pml4,
     thread->umask = 022;
     strncpy(thread->cwd, "/", sizeof(thread->cwd) - 1);
   }
+  thread->sid = parent && parent->sid ? parent->sid : thread->id;
+  thread->pgid = parent && parent->pgid ? parent->pgid : thread->id;
   thread->exit_status = 0;
   thread->start_ticks = timer_get_ticks();
   if (name) {
@@ -317,6 +334,12 @@ thread_t *thread_fork(struct registers *parent_regs) {
   child->euid = parent->euid;
   child->egid = parent->egid;
   child->umask = parent->umask;
+  child->pgid = parent->pgid;
+  child->sid = parent->sid;
+  child->signal_depth = parent->signal_depth;
+  memcpy(child->signal_stack, parent->signal_stack, sizeof(child->signal_stack));
+  memcpy(child->action_masks, parent->action_masks, sizeof(child->action_masks));
+  memcpy(child->action_flags, parent->action_flags, sizeof(child->action_flags));
   child->sig_mask = parent->sig_mask;
   memcpy(child->sig_handlers, parent->sig_handlers, sizeof(child->sig_handlers));
   child->start_ticks = timer_get_ticks();
@@ -379,16 +402,7 @@ thread_t *thread_fork(struct registers *parent_regs) {
 void thread_exit(void) {
   disable_interrupts();
   thread_t *cur = get_current_thread();
-  if (cur) {
-    cur->state = THREAD_DEAD;
-    if (cur->parent_id) {
-      extern thread_t *scheduler_find_thread(uint64_t pid);
-      thread_t *parent = scheduler_find_thread(cur->parent_id);
-      if (parent) {
-        parent->sig_pending |= (1 << 17); // SIGCHLD
-      }
-    }
-  }
+  if (cur) cur->state = THREAD_DEAD;
   klog(LOG_INFO, "Thread exited.");
   schedule();
   panic("Returned to a dead thread!", NULL);

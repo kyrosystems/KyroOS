@@ -1311,97 +1311,67 @@ static void sys_getpid(struct registers *regs) {
 }
 
 static void sys_kill(struct registers *regs) {
-  uint32_t pid = (uint32_t)regs->rdi;
-  int sig = (int)regs->rsi;
-  thread_t *t = get_current_thread();
-  if (!t) { regs->rax = -ESRCH; return; }
-  if (sig < 1 || sig >= 32) { regs->rax = -EINVAL; return; }
-  if (pid == t->id && (sig == SIGKILL || sig == SIGTERM)) { thread_exit(); return; }
-
-  extern thread_t *scheduler_find_thread(uint64_t pid);
-  thread_t *target = scheduler_find_thread(pid);
-  if (!target) { regs->rax = -ESRCH; return; }
-  if (t->euid != 0 && t->euid != target->euid) { regs->rax = -EPERM; return; }
-
-  if (sig == SIGKILL) {
-    target->exit_status = 128 + sig;
-    target->state = THREAD_DEAD;
-  } else if (target->sig_handlers[sig] == SIG_IGN) {
-    // Ignored
-  } else if (target->sig_handlers[sig] != SIG_DFL) {
-    target->sig_pending |= (1 << sig);
-    if (target->state == THREAD_BLOCKED) {
-      target->state = THREAD_READY;
-    }
-  } else {
-    if (sig != SIGCHLD) {
-      target->exit_status = 128 + sig;
-      target->state = THREAD_DEAD;
-    }
-  }
-
-  if (target->state == THREAD_DEAD) {
-    if (console_focus == target) console_focus = NULL;
-    fb_release_graphics_owner(target->id);
-    display_release(target);
-  }
-  regs->rax = 0;
+  regs->rax = scheduler_signal((int)regs->rdi,(int)regs->rsi,false);
 }
 
-static void sys_sigaction(struct registers *regs) {
-  int signum = (int)regs->rdi;
-  const struct sigaction *act = (const struct sigaction *)regs->rsi;
-  struct sigaction *oldact = (struct sigaction *)regs->rdx;
-  thread_t *t = get_current_thread();
-
-  if (signum < 1 || signum >= 32 || signum == SIGKILL || !t) {
-    regs->rax = (uint64_t)-EINVAL;
-    return;
-  }
-  if (oldact) {
-    if (validate_user_write(oldact, sizeof(struct sigaction)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-    }
-    oldact->sa_handler = t->sig_handlers[signum];
-    oldact->sa_mask = t->sig_mask;
-    oldact->sa_flags = 0;
-  }
-  if (act) {
-    if (validate_user_pointer(act, sizeof(struct sigaction)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-    }
-    t->sig_handlers[signum] = act->sa_handler;
-  }
-  regs->rax = 0;
+static void sys_getpgid(struct registers *r) {
+  int pid = (int)r->rdi;
+  thread_t *p = pid ? scheduler_find_thread(pid) : get_current_thread();
+  r->rax = pid < 0 ? -EINVAL : !p || !p->sid ? -ESRCH : (long)p->pgid;
 }
 
-static void sys_sigprocmask(struct registers *regs) {
-  int how = (int)regs->rdi;
-  const uint32_t *set = (const uint32_t *)regs->rsi;
-  uint32_t *oldset = (uint32_t *)regs->rdx;
-  thread_t *t = get_current_thread();
-  if (!t) { regs->rax = (uint64_t)-ESRCH; return; }
+static void sys_setpgid(struct registers *r) {
+  r->rax = scheduler_setpgid((int)r->rdi,(int)r->rsi);
+}
 
-  if (oldset) {
-    if (validate_user_write(oldset, sizeof(uint32_t)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
+static void sys_sigaction(struct registers *r) {
+  int sig = r->rdi;
+  thread_t *t = get_current_thread();
+  struct sigaction action, old;
+  if (sig <= 0 || sig >= 32 || sig == SIGKILL || sig == SIGSTOP) { r->rax = -EINVAL; return; }
+  if (r->rsi) {
+    if (copy_from_user(&action,(void *)r->rsi,sizeof(action))) { r->rax = -EFAULT; return; }
+    if ((uint32_t)action.sa_flags & ~(SA_NOCLDSTOP | SA_NODEFER | SA_RESETHAND | SA_RESTART)) { r->rax = -EOPNOTSUPP; return; }
+    if ((uint64_t)action.sa_handler > 1 && validate_user_pointer((void *)action.sa_handler,1)) {
+      r->rax = -EFAULT; return;
     }
-    *oldset = t->sig_mask;
   }
-  if (set) {
-    if (validate_user_pointer(set, sizeof(uint32_t)) != 0) {
-      regs->rax = (uint64_t)-EFAULT;
-      return;
-    }
-    if (how == SIG_BLOCK) t->sig_mask |= *set;
-    else if (how == SIG_UNBLOCK) t->sig_mask &= ~(*set);
-    else if (how == SIG_SETMASK) t->sig_mask = *set;
-    else { regs->rax = (uint64_t)-EINVAL; return; }
+  if (r->rdx) {
+    old = (struct sigaction){t->sig_handlers[sig],t->action_masks[sig],t->action_flags[sig]};
+    if (copy_to_user((void *)r->rdx,&old,sizeof(old))) { r->rax = -EFAULT; return; }
   }
-  regs->rax = 0;
+  if (r->rsi) {
+    t->sig_handlers[sig] = action.sa_handler;
+    t->action_masks[sig] = action.sa_mask & ~SIG_UNBLOCKABLE;
+    t->action_flags[sig] = action.sa_flags;
+    if (action.sa_handler == SIG_IGN || (sig == SIGCHLD && action.sa_handler == SIG_DFL))
+      t->sig_pending &= ~SIGBIT(sig);
+  }
+  r->rax = 0;
+}
+
+static void sys_sigprocmask(struct registers *r) {
+  thread_t *t = get_current_thread();
+  uint32_t set = 0;
+  if (r->rsi && copy_from_user(&set,(void *)r->rsi,sizeof(set))) { r->rax = -EFAULT; return; }
+  if (r->rdx && copy_to_user((void *)r->rdx,&t->sig_mask,sizeof(set))) { r->rax = -EFAULT; return; }
+  if (r->rsi) {
+    if (r->rdi == SIG_BLOCK) t->sig_mask |= set;
+    else if (r->rdi == SIG_UNBLOCK) t->sig_mask &= ~set;
+    else if (r->rdi == SIG_SETMASK) t->sig_mask = set;
+    else { r->rax = -EINVAL; return; }
+    t->sig_mask &= ~SIG_UNBLOCKABLE;
+  }
+  r->rax = 0;
+}
+
+static void sys_sigsuspend(struct registers *r) {
+  thread_t *t = get_current_thread();
+  t->original_mask = t->sig_mask;
+  t->sig_mask = (uint32_t)r->rdi & ~SIG_UNBLOCKABLE;
+  t->suspended_mask = true;
+  while (!(t->sig_pending & ~t->sig_mask)) thread_sleep(1);
+  r->rax = -EINTR;
 }
 
 static void sys_dup(struct registers *regs) {
@@ -1682,10 +1652,10 @@ static void sys_waitpid(struct registers *regs) {
     regs->rax = (uint64_t)-EFAULT;
     return;
   }
-  if ((options & ~1) || pid < -1) { regs->rax = -EINVAL; return; }
+  if (options & ~(1|2|8)) { regs->rax = -EINVAL; return; }
   int st = 0;
   int ret = scheduler_waitpid((uint64_t)pid, status ? &st : NULL, options);
-  if (ret >= 0 && status) {
+  if (ret > 0 && status) {
     if (copy_to_user(status, &st, sizeof(st)) != 0) {
       regs->rax = (uint64_t)-EFAULT;
       return;
@@ -2247,6 +2217,7 @@ static void sys_poll(struct registers *r) {
   thread_t *t = get_current_thread();
   for (;;) {
     int ready = 0;
+    if (t->sig_pending & ~t->sig_mask) { r->rax = -EINTR; return; }
     net_poll();
     for (size_t i = 0; i < n; i++) {
       fds[i].revents = poll_ready(t, fds[i].fd) &
@@ -2495,6 +2466,10 @@ void syscall_init() {
   syscall_table[SYS_MUNMAP] = sys_munmap;
   syscall_table[SYS_GETHOSTNAME] = sys_gethostname;
   syscall_table[SYS_SETHOSTNAME] = sys_sethostname;
+  syscall_table[SYS_SIGRETURN] = sys_sigreturn;
+  syscall_table[SYS_SIGSUSPEND] = sys_sigsuspend;
+  syscall_table[SYS_GETPGID] = sys_getpgid;
+  syscall_table[SYS_SETPGID] = sys_setpgid;
   syscall_table[SYS_SIGACTION] = sys_sigaction;
   syscall_table[SYS_SIGPROCMASK] = sys_sigprocmask;
   syscall_table[SYS_GET_GPU_INFO] = sys_get_gpu_info;
@@ -2532,6 +2507,7 @@ void syscall_audit_table() {
 
 void syscall_handler(struct registers *regs) {
   uint64_t syscall_num = regs->rax;
+  regs->err_code = syscall_num; /* original call for interruptible syscall restart */
   if (syscall_num < 256 && syscall_table[syscall_num] != 0) {
     syscall_table[syscall_num](regs);
   } else {

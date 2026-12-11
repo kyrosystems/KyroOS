@@ -22,8 +22,7 @@ static int sock_should_abort(void) {
     thread_t *cur = get_current_thread();
     if (!cur) return 0;
     if (cur->state == THREAD_DEAD) return 1;
-    if (cur->sig_pending & ((1U << SIGINT) | (1U << SIGKILL) | (1U << SIGTERM))) return 1;
-    return 0;
+    return (cur->sig_pending & ~cur->sig_mask) != 0;
 }
 
 // Keep source and payload boundaries even for empty or truncated datagrams.
@@ -420,6 +419,7 @@ int sock_recvfrom(socket_t *sock, void *buf, size_t len, int flags,
                 /* No timeout: proper block until packet/shutdown wake */
                 waitqueue_add(&sock->waiting_threads, get_current_thread());
                 if (sock->proto_data.udp_data.count != 0 || sock_should_abort()) {
+                    waitqueue_cancel(&sock->waiting_threads,get_current_thread());
                     get_current_thread()->state = THREAD_READY;
                     continue;
                 }
@@ -509,6 +509,7 @@ socket_t *sock_accept(socket_t *sock, sockaddr_in_t *addr) {
 
         waitqueue_add(&sock->waiting_threads, get_current_thread());
         if (sock->backlog_count > 0 || sock_should_abort() || sock->state != SOCK_STATE_LISTENING) {
+            waitqueue_cancel(&sock->waiting_threads,get_current_thread());
             get_current_thread()->state = THREAD_READY;
             continue;
         }

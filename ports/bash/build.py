@@ -98,7 +98,7 @@ def build(work, source, jobs, log):
                bash_cv_func_sigsetjmp='present', bash_cv_getcwd_calls_popen='no')
     build_host = subprocess.check_output(['sh',bash/'support/config.guess'],text=True).strip()
     run('./configure','--host=x86_64-unknown-kyroos','--build='+build_host,
-        '--without-bash-malloc','--enable-readline','--disable-job-control',
+        '--without-bash-malloc','--enable-readline','--enable-job-control',
         '--enable-process-substitution','--disable-nls','--enable-net-redirections',cwd=bash)
     run('make',f'-j{jobs}','bash',cwd=bash)
     run('strip','--strip-all',bash/'bash')

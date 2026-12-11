@@ -109,8 +109,12 @@
 #define SYS_FCHMODAT 99
 #define SYS_FCHOWNAT 100
 #define SYS_READDIR_NEXT 101
+#define SYS_SIGRETURN 102
+#define SYS_GETPGID 103
+#define SYS_SETPGID 104
+#define SYS_SIGSUSPEND 105
 
-#define KYROOS_NR_SYSCALLS 102
+#define KYROOS_NR_SYSCALLS 106
 
 /* impl flags: 1 = fully implemented, 0 = partial/not implemented */
 #define SYS_EXIT_IMPL 1
@@ -215,5 +219,9 @@
 #define SYS_FCHMODAT_IMPL 0
 #define SYS_FCHOWNAT_IMPL 0
 #define SYS_READDIR_NEXT_IMPL 1
+#define SYS_SIGRETURN_IMPL 1
+#define SYS_GETPGID_IMPL 1
+#define SYS_SETPGID_IMPL 1
+#define SYS_SIGSUSPEND_IMPL 0
 
 #endif /* SYSNUM_H */

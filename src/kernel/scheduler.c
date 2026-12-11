@@ -13,6 +13,8 @@
 #include "socket.h"
 
 #include "pipe.h"
+#include "errno.h"
+#include "waitqueue.h"
 #include "fb.h"
 #include "spinlock.h"
 #include <stdbool.h>
@@ -24,7 +26,7 @@ thread_t *current_thread = NULL;
 
 typedef struct {
   uint64_t pid;
-  uint64_t parent_id;
+  uint64_t parent_id, pgid;
   int status;
   int active;
 } dead_child_record_t;
@@ -109,6 +111,20 @@ static void scheduler_reap_dead(thread_t *guard) {
             }
           }
           if (console_focus == cur) console_focus = NULL;
+          if (cur->waiting_on) waitqueue_cancel(cur->waiting_on,cur);
+          if (cur->pgid == (uint64_t)tty_foreground_group &&
+              !scheduler_group_exists(cur->sid,tty_foreground_group)) {
+            /* The shell may have exited before it could restore the terminal. */
+            tty_foreground_group = (int)cur->sid;
+            thread_t *parent = ready_queue;
+            if (parent) do {
+              if (parent->id == cur->parent_id && parent->sid == cur->sid) {
+                tty_foreground_group = (int)parent->pgid;
+                break;
+              }
+              parent = parent->next;
+            } while (parent != ready_queue);
+          }
 
           // Discard any orphaned dead records belonging to this dying parent
           for (int r = 0; r < MAX_DEAD_RECORDS; r++) {
@@ -139,7 +155,13 @@ static void scheduler_reap_dead(thread_t *guard) {
             if (slot >= 0) {
               dead_records[slot].pid = cur->id;
               dead_records[slot].parent_id = cur->parent_id;
-              dead_records[slot].status = cur->exit_status;
+              dead_records[slot].pgid = cur->pgid;
+              dead_records[slot].status = cur->exit_signal ? cur->exit_signal : (cur->exit_status & 255) << 8;
+              thread_t *parent = ready_queue;
+              do {
+                if (parent->id == cur->parent_id) { signal_queue(parent,SIGCHLD); break; }
+                parent = parent->next;
+              } while (parent != ready_queue);
               dead_records[slot].active = 1;
             }
           }
@@ -177,6 +199,60 @@ static void scheduler_reap_dead(thread_t *guard) {
   }
 }
 
+int tty_foreground_group;
+uint64_t tty_session;
+
+bool scheduler_group_exists(uint64_t sid, int pgid) {
+  thread_t *p = ready_queue;
+  if (p) do {
+    if (p->sid == sid && p->pgid == (uint64_t)pgid && p->state != THREAD_DEAD) return true;
+    p = p->next;
+  } while (p != ready_queue);
+  return false;
+}
+
+int scheduler_setpgid(int pid, int pgid) {
+  thread_t *self = get_current_thread();
+  if (pid < 0 || pgid < 0) return -EINVAL;
+  thread_t *p = pid ? scheduler_find_thread(pid) : self;
+  if (!p || (p != self && p->parent_id != self->id)) return -ESRCH;
+  if (p != self && p->execed) return -EACCES;
+  if (p->sid != self->sid || p->id == p->sid) return -EPERM;
+  if (!pgid) pgid = p->id;
+  if (pgid != (int)p->id && !scheduler_group_exists(self->sid,pgid)) return -EPERM;
+  p->pgid = pgid;
+  return 0;
+}
+
+/* An IRQ handler may signal the console's foreground group. All other
+   senders pass process credential checks, including permission probes. */
+int scheduler_signal(int pid, int sig, bool terminal) {
+  if (sig < 0 || sig >= 32) return -EINVAL;
+  thread_t *self = get_current_thread(), *p = ready_queue;
+  bool found = false, allowed = false;
+  if (p) do {
+    bool match = pid > 0 ? p->id == (uint64_t)pid :
+      pid == 0 ? p->pgid == self->pgid :
+      pid == -1 ? p != self && p->id != p->sid :
+      p->pgid == (uint64_t)-(int64_t)pid;
+    if (p->sid && p->state != THREAD_DEAD && match) {
+      found = true;
+      if (terminal || !self->euid || self->uid == p->uid || self->euid == p->uid ||
+          self->euid == p->euid || (sig == SIGCONT && self->sid == p->sid)) {
+        allowed = true;
+        signal_queue(p,sig);
+      }
+    }
+    p = p->next;
+  } while (p != ready_queue);
+  return allowed ? 0 : found ? -EPERM : -ESRCH;
+}
+
+static bool wait_match(int64_t wanted, thread_t *parent, uint64_t pid, uint64_t ppid, uint64_t pgid) {
+  return ppid == parent->id && (wanted == -1 || (wanted > 0 && (uint64_t)wanted == pid) ||
+         (wanted == 0 && parent->pgid == pgid) || (wanted < -1 && (uint64_t)-wanted == pgid));
+}
+
 int scheduler_waitpid(uint64_t target_pid, int *status_out, int options) {
   thread_t *cur = get_current_thread();
   if (!cur) return -1;
@@ -186,15 +262,11 @@ int scheduler_waitpid(uint64_t target_pid, int *status_out, int options) {
     // 1. Check if any dead record matches
     for (int r = 0; r < MAX_DEAD_RECORDS; r++) {
       if (dead_records[r].active) {
-        bool match = false;
-        if (target_pid == (uint64_t)-1 || target_pid == 0) {
-          match = (dead_records[r].parent_id == cur->id);
-        } else {
-          match = (dead_records[r].pid == target_pid && dead_records[r].parent_id == cur->id);
-        }
+        bool match = wait_match(target_pid,cur,dead_records[r].pid,dead_records[r].parent_id,
+                                dead_records[r].pgid);
         if (match) {
           uint64_t reaped_pid = dead_records[r].pid;
-          int status = (dead_records[r].status & 0xFF) << 8;
+          int status = dead_records[r].status;
           dead_records[r].active = 0;
           spinlock_release_irqrestore(&sched_lock, iflags);
           if (status_out) {
@@ -210,9 +282,22 @@ int scheduler_waitpid(uint64_t target_pid, int *status_out, int options) {
     if (ready_queue) {
       thread_t *t = ready_queue;
       do {
-        if ((target_pid == (uint64_t)-1 || target_pid == 0) ? (t->parent_id == cur->id) : (t->id == target_pid && t->parent_id == cur->id)) {
+        if (wait_match(target_pid,cur,t->id,t->parent_id,t->pgid)) {
           child_found = true;
-          break;
+          int status = 0;
+          if ((options & 2) && t->stop_event) {
+            status = (t->stop_event << 8) | 127;
+            t->stop_event = 0;
+          } else if ((options & 8) && t->continue_event) {
+            status = 0xffff;
+            t->continue_event = 0;
+          }
+          if (status) {
+            int pid = t->id;
+            spinlock_release_irqrestore(&sched_lock, iflags);
+            if (status_out) *status_out = status;
+            return pid;
+          }
         }
         t = t->next;
       } while (t && t != ready_queue);
@@ -229,6 +314,10 @@ int scheduler_waitpid(uint64_t target_pid, int *status_out, int options) {
       return 0;
     }
 
+    if (cur->sig_pending & ~cur->sig_mask) {
+      spinlock_release_irqrestore(&sched_lock, iflags);
+      return -EINTR;
+    }
     // Yield and wait for child to terminate
     spinlock_release_irqrestore(&sched_lock, iflags);
     schedule();
@@ -278,7 +367,7 @@ void schedule() {
   
   thread_t *curr = old_thread->next;
   do {
-      if (curr->state == THREAD_READY) {
+      if (curr->state == THREAD_READY && !curr->stopped) {
           if (strcmp(curr->name, "idle") == 0) {
               if (!idle_cand) idle_cand = curr;
           } else {
@@ -294,18 +383,18 @@ void schedule() {
   }
 
   if (!next_thread) {
-      if ((old_thread->state == THREAD_RUNNING || old_thread->state == THREAD_READY) && strcmp(old_thread->name, "idle") != 0) {
+      if ((old_thread->state == THREAD_RUNNING || old_thread->state == THREAD_READY) && !old_thread->stopped && strcmp(old_thread->name, "idle") != 0) {
           next_thread = old_thread;
       } else {
           curr = old_thread->next;
           do {
-              if (curr->state == THREAD_READY || curr->state == THREAD_RUNNING) {
+              if (!curr->stopped && (curr->state == THREAD_READY || curr->state == THREAD_RUNNING)) {
                   next_thread = curr; break;
               }
               curr = curr->next;
           } while (curr != old_thread->next);
           if (!next_thread) {
-              if (old_thread->state == THREAD_RUNNING || old_thread->state == THREAD_READY) {
+              if (!old_thread->stopped && (old_thread->state == THREAD_RUNNING || old_thread->state == THREAD_READY)) {
                   next_thread = old_thread;
               } else {
                   panic("Scheduler: No runnable threads!", NULL);

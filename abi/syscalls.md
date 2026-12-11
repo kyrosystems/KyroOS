@@ -56,7 +56,7 @@ and returns `-1`.
 | 47 | `getcwd` | `int` | `char* buf, size_t size` | - | yes | Get current working directory |
 | 48 | `chdir` | `int` | `const char* path` | - | yes | Change current working directory |
 | 49 | `getpid` | `uint32_t` | `void` | - | yes | Current thread/process id |
-| 50 | `kill` | `int` | `uint32_t pid, int sig` | owner | partial | Terminate another thread; no POSIX signal handlers or process-group semantics |
+| 50 | `kill` | `int` | `int pid, int sig` | owner | partial | Signal a user process or group, including stop, continue and permission probes |
 | 51 | `dup` | `int` | `int fd` | - | yes | Duplicate fd to lowest free slot |
 | 52 | `dup2` | `int` | `int fd, int fd2` | - | yes | Duplicate fd onto fd2 |
 | 53 | `lseek` | `int64_t` | `int fd, int64_t offset, int whence` | - | yes | Reposition file offset |
@@ -67,7 +67,7 @@ and returns `-1`.
 | 58 | `sock_shutdown` | `int` | `int fd, int how` | - | yes | Shut down socket send/receive |
 | 59 | `getsockname` | `int` | `int fd, struct sockaddr_in* addr, socklen_t* addrlen` | - | yes | Local socket address |
 | 60 | `fork` | `uint32_t` | `void` | - | partial | Copy-on-write address space, shared open file descriptions |
-| 61 | `waitpid` | `int32_t` | `int32_t pid, int* status, int options` | - | partial | Parent-only child wait; pid -1/0/positive, WNOHANG, encoded normal exit status; no process groups |
+| 61 | `waitpid` | `int32_t` | `int32_t pid, int* status, int options` | - | partial | PID or process-group selection with WNOHANG, WUNTRACED, WCONTINUED and encoded exit or signal status |
 | 62 | `execve` | `int` | `const char* path, char** argv, char** envp` | - | partial | Legacy spawn ABI returning child PID, exposed as kyro_spawn |
 | 63 | `pipe` | `int` | `int fds[2]` | - | yes | Create unidirectional data channel (pipe pair) |
 | 64 | `mmap` | `void*` | `void* addr, size_t len, int prot, int flags, int fd, int64_t off` | - | partial | Private anonymous mappings; file-backed/shared unsupported |
@@ -75,8 +75,8 @@ and returns `-1`.
 | 66 | `mprotect` | `int` | `void* addr, size_t len, int prot` | - | partial | Page protection for anonymous mmap arena; x86 write implies read |
 | 67 | `gethostname` | `int` | `char* name, size_t len` | - | yes | Query system hostname |
 | 68 | `sethostname` | `int` | `const char* name, size_t len` | root | yes | Set system hostname |
-| 69 | `sigaction` | `int` | `int sig, const struct sigaction* act, struct sigaction* old` | - | partial | Handler storage only, limited delivery |
-| 70 | `sigprocmask` | `int` | `int how, const sigset_t* set, sigset_t* old` | - | partial | Signal mask storage |
+| 69 | `sigaction` | `int` | `int sig, const struct sigaction* act, struct sigaction* old` | - | partial | One-argument handlers, native mask, nested handler return, selected action flags |
+| 70 | `sigprocmask` | `int` | `int how, const sigset_t* set, sigset_t* old` | - | partial | Block or unblock signals 1 through 31 and deliver eligible pending signals |
 | 71 | `get_gpu_info` | `int` | `struct gpu_info* out` | - | yes | Query GPU hardware model and VRAM aperture |
 | 72 | `display_ctl` | `int` | `uint64_t op, void* data, uint64_t arg` | - | partial | Software window surfaces and compositor-routed input; same-user session only |
 | 73 | `sleep` | `int` | `uint32_t ms` | - | yes | Sleep current thread for milliseconds |
@@ -108,5 +108,9 @@ and returns `-1`.
 | 99 | `fchmodat` | `int` | `int dirfd, const char* path, uint32_t mode, int flags` | - | partial | Owner or root, rwx permission bits |
 | 100 | `fchownat` | `int` | `int dirfd, const char* path, uint32_t uid, uint32_t gid, int flags` | - | partial | Root only, UINT32_MAX leaves the corresponding ID unchanged |
 | 101 | `readdir_next` | `int` | `int fd, struct dirent* out` | - | yes | Read the next directory entry at the shared descriptor offset (1=entry, 0=end) |
+| 102 | `sigreturn` | `void` | `void` | - | yes | Return from the current user signal handler |
+| 103 | `getpgid` | `int` | `int pid` | - | yes | Read a process group ID, 0 selects the caller |
+| 104 | `setpgid` | `int` | `int pid, int pgid` | - | yes | Set process group within the caller's session |
+| 105 | `sigsuspend` | `int` | `uint32_t mask` | - | partial | Atomically replace the signal mask and wait for an unblocked signal |
 
 Statuses: `yes` = implemented and covered by tests; `partial` = implemented with documented gaps; `no` = reserved number, planned work (never reallocate).

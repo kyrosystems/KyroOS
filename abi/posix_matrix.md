@@ -4,7 +4,7 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 
 | Area | Available paths | Important limits or missing work |
 |---|---|---|
-| Process creation | `fork` with copy on write, `execve`, `waitpid`, `getpid`, `getppid` | No complete job control, process groups or stopped-child reports. Native spawn remains separate. |
+| Process creation | `fork` with copy on write, `execve`, `waitpid` including stopped and continued children, `getpid`, `getppid`, `getpgid`, `setpgid`, `tcgetpgrp`, `tcsetpgrp` | One controlling console. Native spawn remains separate. |
 | Arguments | `argv`, `environ`, `getenv`, `setenv`, `unsetenv`, `execv`, `execvp`, `execl`, `execlp`, `execle`, interpreter scripts | Up to 31 arguments and 32 environment entries. No dynamic linker. |
 | Descriptors | `open`, `close`, `dup`, `dup2`, `fcntl`, close on exec, process-local `/dev/fd/N` | Only duplication, descriptor flags and reading file flags in fcntl. No record locks. |
 | I/O | `read`, `write`, `lseek`, `pread`, `pwrite`, `readv`, `writev` | Positioned and vector paths target regular files. Up to 16 vectors and 1 MiB per vector call. |
@@ -15,10 +15,10 @@ This is a work list for porting software to KyroOS. A native syscall number desc
 | Waiting | `pipe`, `poll`, `sched_yield` | Up to 16 poll descriptors, console input readiness and `TIOCGWINSZ`, simplified readiness for other devices, select via poll without urgent data, no signal-aware pselect or ppoll. |
 | Time | `clock_gettime`, `clock_getres`, `nanosleep`, `time`, `gmtime_r`, `gmtime` | Monotonic time uses 100 Hz ticks. UTC realtime uses the RTC with second resolution. No high-resolution timers. |
 | Memory | `brk`, `mmap`, `munmap`, `mprotect` | Anonymous private mappings in a bounded arena. No general shared or file-backed mappings. |
-| Signals | `kill`, `sigaction`, `sigprocmask` | Incomplete delivery, masking and restart semantics. |
+| Signals | `kill`, `sigaction`, `sigprocmask`, `sigsuspend`, asynchronous one-argument handlers | Four nested handlers per process. No real-time queue, alternate signal stacks or siginfo handlers. |
 | Sockets | IPv4 TCP/UDP, IPv6 UDP on loopback and routed Ethernet, static routes, RA/SLAAC and forwarding, `inet_pton`, `inet_ntop`, `getpeername`, `getsockname`, selected `getsockopt` options | No IPv6 TCP endpoint, incomplete retransmission, shutdown and nonblocking semantics. |
 | Identity | UID and GID operations, file ownership and mode checks | Simplified credential transitions, no full supplementary-group and set-ID model. |
-| Additional libraries | Small native libc | Full pthreads, real-time IPC, locales, terminal job control, asynchronous I/O and many libc functions still require implementation and tests. |
+| Additional libraries | Small native libc | Full pthreads, real-time IPC, locales, terminal modes, asynchronous I/O and many libc functions still require implementation and tests. |
 
 ## Working relative to a directory
 

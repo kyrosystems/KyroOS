@@ -6,6 +6,7 @@ global isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23, isr24, isr25, isr
 global irq0, irq1, irq2, irq3, irq4, irq5, irq6, irq7, irq8, irq9, irq10, irq11, irq12, irq13, irq14, irq15
 global isr128 ; Syscall interrupt
 
+extern signal_to_user
 extern isr_handler
 extern syscall_handler
 
@@ -85,6 +86,9 @@ isr_common_stub:
     mov rbx, rsp ; Preserve the interrupt frame across the aligned C call
     and rsp, -16
     call isr_handler
+    cli
+    mov rdi, rbx
+    call signal_to_user
     mov rsp, rbx
     POP_REGS
     add rsp, 16 ; Pop int_no and err_code
@@ -103,6 +107,9 @@ isr128:
     mov rbx, rsp
     and rsp, -16
     call syscall_handler
+    cli
+    mov rdi, rbx
+    call signal_to_user
     mov rsp, rbx
     POP_REGS
     add rsp, 16 ; Pop int_no and err_code

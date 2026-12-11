@@ -18,6 +18,7 @@ from test_installer_preflight import guest
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
+    parser.add_argument('--kernel', type=Path, help='test this kernel in the private image')
     parser.add_argument('--kvm', action='store_true')
     parser.add_argument('--source-archive', type=Path, default=Path(os.environ.get('KYRO_DISTFILES',Path.home()/'.cache/kyroos/distfiles'))/'bash-5.3.tar.gz')
     args = parser.parse_args()
@@ -29,8 +30,12 @@ def main():
         tree = work/'iso'
         shutil.copytree(ROOT/'build/isodir',tree)
         shutil.copyfile(args.binary, tree/'bin/bash')
-        subprocess.run([sys.executable,ROOT/'tools/kyrocc.py',ROOT/'ports/bash/net-echo-test.c',
-                        '-o',tree/'bin/bashnetecho'],check=True)
+        if args.kernel:
+            shutil.copyfile(args.kernel,tree/'boot/kernel.elf')
+        (tree/'etc/jobloop').write_text("echo JOB-STARTED\nwhile :; do :; done\n")
+        for source, binary in [('net-echo-test.c','bashnetecho'),('job-test.c','jobcheck')]:
+            subprocess.run([sys.executable,ROOT/'tools/kyrocc.py',ROOT/'ports/bash'/source,
+                            '-o',tree/'bin'/binary],check=True)
         for config in ('hosts','services'):
             shutil.copyfile(ROOT/'etc'/config,tree/'etc'/config)
         with (tree/'etc/services').open('a') as f:
@@ -46,7 +51,7 @@ def main():
         boot = tree/'boot/limine/limine.conf'
         config = boot.read_text()
         with boot.open('a') as f:
-            for path in ('/bin/bashnetecho','/etc/hosts','/etc/services'):
+            for path in ('/bin/jobcheck','/etc/jobloop','/bin/bashnetecho','/etc/hosts','/etc/services'):
                 line = '    module_path: boot():'+path
                 if line not in config.splitlines():
                     print(line,file=f)
@@ -63,13 +68,19 @@ def main():
         output = guest(disk,iso,args.kvm,[('user','user@kyroos'),('bash /etc/gnutest','GNU-BASH-GUEST-OK'),
                                          ('bash','bash-5.3$ '),
                                          ('type history','history is a shell builtin'),
+                                         ('bash /etc/jobloop','JOB-STARTED'),
+                                         (['ctrl-z'],'Stopped'),
+                                         ('bg','bash /etc/jobloop'),
+                                         ('jobs','Running'),
+                                         ('fg','bash /etc/jobloop'),
+                                         (['ctrl-c'],'bash-5.3$ '),
                                          ('exit','user@kyroos')])
-        for marker in ('GNU-BASH-LANGUAGE-OK','GNU-BASH-NET-OK','FLOW-CHECK-OK','SCRIPT: functions ok'):
+        for marker in ('GNU-BASH-LANGUAGE-OK','GNU-BASH-NET-OK','GNU-BASH-TRAP-OK','FLOW-CHECK-OK','SCRIPT: functions ok'):
             assert marker in output, marker
         # QEMU's disconnected NIC logs DHCP retries to the same serial console.
         clean = re.sub(r'DHCP: (?:retransmit DISCOVER \(\d+\)|no response after retries, restarting DISCOVER)\r?\n','',output)
         assert 'type history' in clean, 'Readline keyboard echo missing'
-        print('PASS GNU Bash, GNU Readline interactive input, process substitutions, TCP/IPv4 and UDP/IPv4+IPv6 echo, failed TCP connection, upstream casemod and posixpat, KyroOS shell scripts')
+        print('PASS GNU Bash, Readline, foreground stop/bg/jobs/fg/interrupt, native group wait statuses, asynchronous USR1 trap, process substitutions, TCP/IPv4 and UDP/IPv4+IPv6 echo, failed TCP connection, upstream casemod and posixpat, KyroOS shell scripts')
 
 
 if __name__ == '__main__':
