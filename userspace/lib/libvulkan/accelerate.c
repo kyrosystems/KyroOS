@@ -175,16 +175,18 @@ bool kyrovk_finish(uint32_t *buffer) {
             rc = control(DISPLAY_GPU_READ,buffer,gfx_get_pitch());
             if (!rc) {
                 recording = false;
-                if (++completed == 1) print("KyroVK: first GPU frame complete\n");
+                if (++completed == 1)
+                    print(info.type == KG_DEVICE_VIRGL ? "VirGL: first GPU frame complete\n"
+                                                       : "KyroVK: first GPU frame complete\n");
                 return true;
             }
             if (rc != -EAGAIN) break;
             for (int i=0;i<64;i++) __asm__ volatile("pause");
         } while (get_ticks()-start < 100);
     }
-    if (rc != -EBUSY) {
+    if (rc != -EBUSY && rc != -EOPNOTSUPP) {
         available = 0;
-        print("KyroVK: GPU submission failed, continuing on CPU\n");
+        print("GPU submission failed, continuing on CPU\n");
     }
     kyrovk_cpu();
     return false;

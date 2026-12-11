@@ -1,4 +1,6 @@
 #include "kyro_gpu.h"
+#include "virtio_gpu.h"
+#include "spinlock.h"
 #include "display.h"
 #include "pci.h"
 #include "vmm.h"
@@ -9,6 +11,9 @@
 
 static kg_bar *gpu;
 static thread_t *owner;
+static thread_t *native_owner;
+static uint64_t native_started;
+static spinlock_t native_busy;
 static kg_frame pending;
 static uint64_t started;
 
@@ -36,11 +41,40 @@ void kg_init(void) {
 }
 
 void kg_release(thread_t *t) {
+    thread_t *expected = t;
+    __atomic_compare_exchange_n(&native_owner, &expected, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     if (owner == t) owner = NULL;
 }
 
+static long native_control(uint64_t op, void *data, uint64_t pitch) {
+    if (!virgl_available()) return -ENODEV;
+    static const kg_info info = {KG_DEVICE_VIRGL, 0x1af4, 0x1050, "VirGL (virtio-gpu PCI)"};
+    if (op == DISPLAY_GPU_INFO) return copy_to_user(data, &info, sizeof(info));
+    if (!spinlock_try_acquire(&native_busy)) return -EBUSY;
+    long rc = -EINVAL;
+    thread_t *self = get_current_thread();
+    thread_t *holder = __atomic_load_n(&native_owner, __ATOMIC_ACQUIRE);
+    if (op == DISPLAY_GPU_SUBMIT) {
+        if (holder && timer_get_ticks() - native_started <= 200) rc = -EBUSY;
+        else {
+            kg_request r;
+            __atomic_store_n(&native_owner, NULL, __ATOMIC_RELEASE);
+            rc = copy_from_user(&r, data, sizeof(r)) ? -EFAULT : virgl_frame_submit(&r);
+            if (!rc) {
+                native_started = timer_get_ticks();
+                __atomic_store_n(&native_owner, self, __ATOMIC_RELEASE);
+            }
+        }
+    } else if (op == DISPLAY_GPU_READ && holder == self) {
+        rc = virgl_frame_read(data, pitch);
+        __atomic_store_n(&native_owner, NULL, __ATOMIC_RELEASE);
+    }
+    spinlock_release(&native_busy);
+    return rc;
+}
+
 long kg_control(uint64_t op, void *data, uint64_t pitch) {
-    if (!gpu) return -ENODEV;
+    if (!gpu) return native_control(op, data, pitch);
     if (op == DISPLAY_GPU_INFO) return copy_to_user(data,&gpu->info,sizeof(kg_info));
     thread_t *self = get_current_thread();
     uint32_t state = __atomic_load_n(&gpu->state,__ATOMIC_ACQUIRE);

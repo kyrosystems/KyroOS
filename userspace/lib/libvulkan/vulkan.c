@@ -195,7 +195,7 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice, VkPhysicalDe
     pProperties->driverVersion = 2;
     const kg_info *gpu = kyrovk_gpu();
     if (gpu) {
-        pProperties->deviceType = gpu->type;
+        pProperties->deviceType = gpu->type == KG_DEVICE_VIRGL ? 3 : gpu->type;
         pProperties->vendorID = gpu->vendor;
         pProperties->deviceID = gpu->device;
         strncpy(pProperties->deviceName,gpu->name,sizeof(gpu->name));

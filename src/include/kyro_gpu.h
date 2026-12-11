@@ -3,6 +3,8 @@
 #include <stdint.h>
 
 /* Fixed-size little-endian wire format. No guest pointers or shader code. */
+/* Vulkan physical device types occupy 0..4. Virgl identifies a separate GL transport. */
+#define KG_DEVICE_VIRGL 0x10000u
 #define KG_MAGIC 0x3147564bu
 #define KG_BAR_SIZE (64u << 20)
 #define KG_MAX_VERTICES 131072u

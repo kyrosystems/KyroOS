@@ -115,7 +115,9 @@ int main(int argc, char **argv) {
 #ifdef KYRO_MESA_SOFTPIPE
     print("gears: Mesa Gallium softpipe ready\n");
 #else
-    print(kyrovk_gpu() ? "gears: Vulkan GPU ready\n" : "gears: software GL ready\n");
+    const kg_info *gpu = kyrovk_gpu();
+    if (gpu && gpu->type == KG_DEVICE_VIRGL) print("gears: VirGL GPU ready\n");
+    else print(gpu ? "gears: Vulkan GPU ready\n" : "gears: software GL ready\n");
 #endif
     for (;;) {
         while (gfx_poll_event(&ev) > 0) {

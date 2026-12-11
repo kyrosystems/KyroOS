@@ -69,7 +69,8 @@ int main(int argc, char **argv) {
         printf("  Console driver: %s\n", mode.driver);
 
     const kg_info *gpu = kyrovk_gpu();
-    if (gpu) printf("  Renderer      : KyroVK host Vulkan / %s (%04x:%04x)\n",
+    if (gpu && gpu->type == KG_DEVICE_VIRGL) printf("  Renderer      : %s / host OpenGL\n", gpu->name);
+    else if (gpu) printf("  Renderer      : KyroVK host Vulkan / %s (%04x:%04x)\n",
                     gpu->name,gpu->vendor,gpu->device);
     else print("  Renderer      : KyroVK (software, CPU)\n");
     uint64_t vram_mb = info.vram_size_bytes / (1024 * 1024);

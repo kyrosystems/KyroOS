@@ -8,7 +8,7 @@ KEEP_BUILD := 1
 endif
 
 # skip inc on run/clean
-ifeq ($(filter run run-gpu run-cpu clean,$(MAKECMDGOALS))$(KEEP_BUILD),)
+ifeq ($(filter run run-gpu run-cpu run-virgl clean,$(MAKECMDGOALS))$(KEEP_BUILD),)
 _BUILD_INC := $(shell \
 	current_build=$$(grep "#define KYROOS_VERSION_BUILD" src/include/version.h | sed 's/[^0-9]//g'); \
 	new_build=$$((current_build + 1)); \
@@ -41,13 +41,13 @@ K_SRCS = $(wildcard src/kernel/*.c)
 K_OBJS = $(patsubst src/kernel/%.c, $(BUILD_DIR)/kernel/%.o, $(K_SRCS))
 
 # qemu flags
-QEMU_FLAGS = -machine accel=kvm:tcg -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
+QEMU_BASE_FLAGS = -machine accel=kvm:tcg -cdrom $(ISO_FILENAME) -serial stdio -no-reboot \
              -device e1000,netdev=net0 \
              -netdev user,id=net0,hostname=kyroos,dns=8.8.8.8,ipv6-net=fd42:4b79:726f::/64 \
-             -device virtio-rng-pci,disable-modern=on,disable-legacy=off \
-             -display sdl
+             -device virtio-rng-pci,disable-modern=on,disable-legacy=off
+QEMU_FLAGS = $(QEMU_BASE_FLAGS) -display sdl
 
-.PHONY: all clean run run-gpu run-cpu iso userspace modules
+.PHONY: all clean run run-gpu run-cpu run-virgl iso userspace modules
 
 all: iso
 
@@ -62,6 +62,9 @@ run:
 
 run-gpu:
 	@python3 tools/kyrovk/run.py -m 512M $(QEMU_FLAGS)
+
+run-virgl:
+	@qemu-system-x86_64 -m 512M $(QEMU_BASE_FLAGS) -vga none -device virtio-vga-gl -display sdl,gl=on
 
 run-cpu:
 	@qemu-system-x86_64 -m 512M $(QEMU_FLAGS)

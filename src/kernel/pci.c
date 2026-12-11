@@ -148,6 +148,9 @@ static void pci_probe_device(uint8_t bus, uint8_t slot, uint8_t func) {
             extern void virtio_blk_init(pci_device_t *dev);
             klog(LOG_INFO, "PCI: Binding virtio-blk at %02x:%02x.%x", bus, slot, func);
             virtio_blk_init(dev);
+        } else if (dev->device_id == 0x1050) {
+            extern void virtio_gpu_init(pci_device_t *dev);
+            virtio_gpu_init(dev);
         }
     }
 }

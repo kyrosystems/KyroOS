@@ -15,7 +15,7 @@ make -j4 all
 make run-gpu
 ```
 
-Use `make run` for automatic CPU fallback on renderer startup failure, `make run-gpu` to require a working Vulkan device, and `make run-cpu` to skip the host renderer. All three try KVM first and TCG second. KVM accelerates the virtual CPU. GPU rendering requires the separate KyroVK process. A standalone ISO in an ordinary VM keeps the CPU path.
+Use `make run` for automatic CPU fallback on renderer startup failure, `make run-gpu` to require a working Vulkan device, and `make run-cpu` to skip the host renderer. All three try KVM first and TCG second. KVM accelerates the virtual CPU. The Vulkan path uses a separate KyroVK process. The native VirGL path below runs with a standalone ISO and a 3D-capable virtual GPU.
 
 Sign in as `user` and run each program in turn.
 
@@ -31,6 +31,30 @@ game
 ```
 
 The GPU Model line identifies the virtual display adapter. Look for `KyroVK host Vulkan` and the physical device name on the Renderer line. Check for `gpu_frames=240` after the long run. Each increment confirms Vulkan completion and pixel readback. Zero means CPU rendering. Space switches between solid and wireframe modes in `vkcube`. In `game` use WASD and Q to quit.
+
+## Run gears with the native virtio-gpu driver
+
+A Linux QEMU build with OpenGL and virglrenderer can expose the standard PCI device `virtio-vga-gl`. KyroOS discovers its modern PCI capabilities, negotiates VirGL capset 1 and submits commands through the split control queue. A DRM render node with a working EGL driver supplies the host GPU. Check the node permissions and device vendor on the host.
+
+```sh
+ls -l /dev/dri/renderD*
+cat /sys/class/drm/renderD128/device/vendor /sys/class/drm/renderD128/device/device
+qemu-system-x86_64 -device virtio-vga-gl,help
+qemu-system-x86_64 -machine accel=kvm:tcg -m 512M -cdrom KyroOS.iso \
+  -vga none -device virtio-vga-gl -display sdl,gl=on -serial stdio
+```
+
+Replace `KyroOS.iso` with the built image. The driver first draws a green triangle on a red 64×64 target, reads the pixels back, checks depth ordering and tests the gradient shader. A successful boot prints `triangle readback` and `depth and gradient readback PASS` on the serial console. In the guest run `gpuinfo` and look for `VirGL (virtio-gpu PCI) / host OpenGL`. Run `gears --bench` for 24 frames or `gears` to watch the animation. The `gpu_frames` count records completed frames after GPU readback. KyroVK's Vulkan bridge takes priority when connected.
+
+The native driver implements the KyroOS frame API for color and depth-tested triangles, lines, alpha-blended points and gradients. It keeps host vertex, color and depth resources across frames and recreates them when dimensions change. The guest still constructs geometry, transfers vertices, reads BGRA pixels into guest RAM and presents them through the current display surface. Raw framebuffer writes use the software path. This driver does not export a general-purpose DRM or Vulkan userspace ABI.
+
+For a reproducible headless run, point the test at a DRM render node. It checks QEMU's open device, pixel readback, retained and discarded swap behavior, GPU frame counts and the three moving gears in captured display images.
+
+```sh
+python3 tests/test_virtio_gpu.py --kvm --iso KyroOS.iso --rendernode /dev/dri/renderD128
+```
+
+Drop `--kvm` to use QEMU's CPU emulator. A basic `virtio-vga` device has no VirGL 3D feature. If the driver cannot negotiate 3D or verify pixels, check QEMU's EGL messages, device model and the permissions on the selected render node. [VirtIO GPU device specification](https://docs.oasis-open.org/virtio/virtio/v1.3/os/virtio-v1.3-os.html) · [VirGL protocol definitions](https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/virglrenderer-1.3.0/src/virgl_protocol.h)
 
 ## Frame presentation
 
