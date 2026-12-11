@@ -2,6 +2,10 @@
 
 Since build 1849 the default ISO and installed system include a verified [kpm-stable](https://github.com/kyrosystems/kpm-stable) snapshot. Run `kpm search` or `kpm show kyro-script-demo` offline immediately after login. With networking up, root can run `kpm install kyro-script-demo` before the first `kpm update`. The local `kyro-demo` also installs offline.
 
+## Install gunzip from stable
+
+Build 1858 includes the gunzip 1.0.0 manifest. Log in as root and wait for DHCP. Run `kpm show gunzip`, `kpm install gunzip` and `kpm verify gunzip`. A regular user can then run `gunzip --help` or `gunzip -t /tmp/example.gz`. To extract, supply both an existing gzip file and a new output path. Live installs last until reboot. See the [build recipe and release checksum](../ports/gunzip/README.md).
+
 The central catalog contains one `ID.kpm` per package. Store programs on release servers separately. [The sample](../packages/manifests/kyro-demo.kpm) points to a script already on the ISO so it also works offline. Run the following in a root session.
 
 ```sh

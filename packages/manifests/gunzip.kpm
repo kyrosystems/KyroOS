@@ -1,0 +1,5 @@
+id=gunzip
+version=1.0.0
+type=bin
+source=https://raw.githubusercontent.com/kyrosystems/KyroOS/b0fcf4985c09e8a7ec0691f41eadabd621ea3331/ports/gunzip/dist/gunzip
+sha256=adbfa1aff5f2c6b291e8efa472ce2019f92b773c3342fe0ae2da667095b3d956

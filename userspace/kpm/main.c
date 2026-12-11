@@ -2,7 +2,7 @@
 
 // Snapshot pin is updated only after verifying the published index locally.
 #define STABLE_URL "https://raw.githubusercontent.com/kyrosystems/kpm-stable/index/catalog.kpmidx"
-#define STABLE_SHA "bf73f03cb572b3f4ddbbee08ca2a241354fbbe8f32933a5fac3f54fc247cdfb2"
+#define STABLE_SHA "68566da36ba6404548aa2ded1943ab14333d1def7bec8320b16c860f0434ef5d"
 
 static int usage(int rc) {
     print("kpm list | search [text] | show ID | install ID|FILE.kpm | upgrade ID|FILE.kpm\n"

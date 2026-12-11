@@ -10,7 +10,22 @@ python3 tests/test_gunzip.py
 python3 tests/console_smoke.py --network
 ```
 
-The last command needs a current ISO. It starts a temporary local HTTP server, builds the binary, publishes an ephemeral catalog and installs the binary in a guest as a dependency of two packages. The test checks extraction and rejection of corrupt data and existing output files. No public release is created. For independent distribution publish the executable on a trusted host and package it with a [KPM manifest](../../docs_en/kpm.md).
+The last command needs a current ISO. It starts a temporary local HTTP server, builds the binary, publishes an ephemeral catalog and installs the binary in a guest as a dependency of two packages. The test checks extraction and rejection of corrupt data and existing output files. The local test is independent of the public registry.
+
+## Stable release 1.0.0
+
+After DHCP, run `kpm install gunzip` and `kpm verify gunzip` as root in build 1858. The [manifest](https://github.com/kyrosystems/kpm-stable/blob/main/packages/gunzip/1.0.0/manifest.json) pins an immutable Git object in KyroOS. The [distribution tag](https://github.com/kyrosystems/KyroOS/tree/kpm-gunzip-1.0.0/ports/gunzip) preserves the corresponding sources, license and executable.
+
+To reproduce the published 18,536-byte ELF on x86-64 Linux, use GCC 16.2.1 (20260810), GNU binutils 2.47 and NASM 3.02. Build from the original source revision in a fresh directory as follows.
+
+```sh
+git clone https://github.com/kyrosystems/KyroOS.git gunzip-release
+cd gunzip-release
+git checkout --detach be5a8cde50ad1d3bfd5ba3e51e2cb2b90195c374
+python3 tools/kyrocc.py ports/gunzip/main.c ports/gunzip/gzip.c ports/gunzip/puff.c \
+  -I ports/gunzip/compat -o build/ports/gunzip
+echo 'adbfa1aff5f2c6b291e8efa472ce2019f92b773c3342fe0ae2da667095b3d956  build/ports/gunzip' | sha256sum -c -
+```
 
 In KyroOS run one of these commands with an existing input file.
 
