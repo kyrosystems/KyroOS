@@ -89,7 +89,7 @@ The median guest FPS fell from 258.06 to 247.42 in this sample. Other guest test
 
 Run `galliumcheck` after login. A pass exercises a TGSI vertex and fragment shader, interpolates three vertex colors into a 64×64 render target, checks the clear value outside the triangle and reads the pixels back. Run `gears --gallium` to use softpipe for the visible gears. Q or Escape returns to the shell. `gears --gallium --bench` renders 24 frames and reports zero GPU completions for this software path.
 
-The standard ISO includes the Mesa 10.6.9 software driver. KyroOS supplies the immediate-mode frontend, window surface and presentation. For a build from a cached upstream archive, a guest screenshot check, compiler flags and supported interfaces, see the [Gallium port guide](../ports/mesa/README.md).
+The standard ISO includes the Mesa 10.6.9 GL dispatcher, GLSL compiler, Gallium state tracker, softpipe and OSMesa. The context reports OpenGL 3.0. Run `gears --gallium --check-gl` to compile GLSL 1.20, draw a triangle and check pixel values offscreen. KyroOS supplies the surface and presentation. For a build from a cached upstream archive, a guest screenshot check, compiler flags and supported interfaces, see the [Gallium port guide](../ports/mesa/README.md).
 
 ## Native ATI console acceleration
 

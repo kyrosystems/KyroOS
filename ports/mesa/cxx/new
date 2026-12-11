@@ -1,0 +1,8 @@
+#ifndef KYRO_PLACEMENT_NEW
+#define KYRO_PLACEMENT_NEW
+#include <stddef.h>
+inline void *operator new(size_t, void *memory) noexcept { return memory; }
+inline void *operator new[](size_t, void *memory) noexcept { return memory; }
+inline void operator delete(void *, void *) noexcept {}
+inline void operator delete[](void *, void *) noexcept {}
+#endif

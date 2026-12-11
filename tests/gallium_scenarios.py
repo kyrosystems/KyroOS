@@ -5,6 +5,9 @@ import time
 def exercise(enter, wait_log, qmp, out):
     enter('galliumcheck')
     wait_log('GALLIUMCHECK: PASS', 30)
+    enter('gears --gallium --check-gl')
+    wait_log('GL_VERSION=3.0 Mesa 10.6.9', 30)
+    wait_log('OSMESA: PASS', 30)
     enter('gears --gallium')
     wait_log('gears: Mesa Gallium softpipe ready', 30)
     scenes = []
@@ -30,4 +33,4 @@ def exercise(enter, wait_log, qmp, out):
     enter('gears --gallium --bench')
     wait_log('GEARS_BENCH ', 80)
     wait_log('gpu_frames=0', 5)
-    print('PASS Mesa softpipe TGSI, RGBA readback, moving three-color gears and 24 software frames')
+    print('PASS Mesa softpipe TGSI, desktop OpenGL/GLSL readback, animated gears and 24 software frames')
