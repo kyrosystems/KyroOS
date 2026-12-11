@@ -56,7 +56,22 @@ Define the function before calling it. The opening brace can go on the header li
 - A call keeps the script’s `$0` and supplies a fresh `$#`, `$1` through `$9` and `"$@"`. After the call, the shell restores the caller’s arguments even when `shift` ran in a nested function. Assignments and `cd` affect the calling shell. Pipelines and command substitutions run in child processes.
 - `return N` ends the current function or sourced file immediately and uses the low eight bits of the signed integer. Bare `return` uses the previous command’s status. Falling through returns the last command’s status. At the top level, `return` reports an error and yields status 2. Use `exit` to terminate the entire shell.
 - To reuse definitions, put only the definitions in a file and run `source /path/to/file` or `. /path/to/file`. A later definition replaces the previous one. An invocation already running finishes its original body.
-- The shell allows 24 names, each up to 39 ASCII letters, digits or underscores, with no initial digit. It stores up to 8191 bytes per body including line endings after comment removal. Eight simultaneous calls are allowed. The next call fails with status 2. Nested definitions, `local` variables and the Bash `function name` syntax are unsupported.
+- The shell allows 24 names, each up to 39 ASCII letters, digits or underscores, with no initial digit. It stores up to 8191 bytes per body including line endings after comment removal. Eight simultaneous calls are allowed. The next call fails with status 2. Nested definitions and the Bash `function name` syntax are unsupported.
+
+Use `local name` or `local name=value` inside a function. Each call has its own bindings. Called functions and sourced files can read and change those bindings. Declare the name again inside a nested function to give that call its own copy. A fresh declaration without a value expands to an empty string. If the caller exported the name, assigning to its local binding passes the new value to child processes. On return, the caller sees its original value and export attribute. The shell can hold 48 bindings across globals and active calls.
+
+```sh
+profile=release
+build() {
+    local profile="debug mode" output
+    output="/tmp/$profile"
+    echo "$output"
+}
+build
+echo "$profile"
+```
+
+This prints `/tmp/debug mode`, then `release`. Run `bash /etc/flowcheck.sh` to check nested declarations, export inheritance, `unset`, invalid names and restoration after an early return.
 
 Run `bash /etc/shellcheck.sh demo` and look for `SCRIPT: functions ok`. The fixture checks nested calls, quoted empty arguments, return from a loop, recursion limits, malformed definitions and out-of-scope returns.
 

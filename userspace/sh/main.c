@@ -413,8 +413,14 @@ static void read_line(char *buf, int max_len) {
 }
 
 #define DEFAULT_PATH "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
-static struct { char key[40], value[MAX_LINE]; bool exported; } vars[48] = {{"PATH", DEFAULT_PATH, true}};
-static int nvars = 1, last_status, nargs;
+#define MAX_VARIABLES 48
+typedef struct {
+    char key[40], value[MAX_LINE];
+    int depth;
+    bool exported, has_value;
+} shell_var_t;
+static shell_var_t vars[MAX_VARIABLES] = {{"PATH", DEFAULT_PATH, 0, true, true}};
+static int nvars = 1, last_status, nargs, function_depth;
 static char **args;
 
 static int namechar(char c, bool digit) {
@@ -422,19 +428,54 @@ static int namechar(char c, bool digit) {
            c == '_' || (digit && c >= '0' && c <= '9');
 }
 
-static int assign(const char *s, bool exported) {
+// Declarations append a binding. Removing one preserves their nesting order.
+static int find_var(const char *key, size_t len, bool environment) {
+    for (int i = nvars - 1; i >= 0; i--) {
+        if (environment && (!vars[i].exported || !vars[i].has_value)) continue;
+        if (strlen(vars[i].key) == len && !strncmp(vars[i].key,key,len)) return i;
+    }
+    return -1;
+}
+
+static void remove_var(int i) {
+    nvars--;
+    memmove(vars+i, vars+i+1, (size_t)(nvars-i) * sizeof(*vars));
+}
+
+static int bind_var(const char *s, bool exported, bool local) {
     size_t n = 0;
     while (namechar(s[n], n != 0)) n++;
-    if (!n || s[n] != '=' || n >= sizeof(vars[0].key) || strlen(s+n+1) >= MAX_LINE) return 2;
-    int i = 0;
-    while (i < nvars && (strlen(vars[i].key) != n || strncmp(vars[i].key,s,n))) i++;
-    if (i == 48) return 2;
-    if (i == nvars) { vars[i].exported = false; nvars++; }
+    const bool value = s[n] == '=';
+    if (!n || n >= sizeof(vars[0].key) || (!value && (!local || s[n])) ||
+        (value && strlen(s+n+1) >= MAX_LINE)) return 2;
+    int i = find_var(s,n,false);
+    if (i < 0 || (local && vars[i].depth != function_depth)) {
+        if (nvars == MAX_VARIABLES) return 2;
+        bool inherited_export = i >= 0 && vars[i].exported;
+        i = nvars++;
+        shell_var_t *v = &vars[i];
+        memcpy(v->key,s,n);
+        v->key[n] = 0;
+        v->value[0] = 0;
+        v->depth = local ? function_depth : 0;
+        v->exported = inherited_export;
+        v->has_value = false;
+    }
     if (exported) vars[i].exported = true;
-    memcpy(vars[i].key,s,n);
-    vars[i].key[n] = 0;
-    strcpy(vars[i].value,s+n+1);
+    if (value) {
+        strcpy(vars[i].value,s+n+1);
+        vars[i].has_value = true;
+    }
     return 0;
+}
+
+static int assign(const char *s, bool exported) {
+    return bind_var(s,exported,false);
+}
+
+static bool export_visible(int i) {
+    return vars[i].exported && vars[i].has_value &&
+           (!function_depth || find_var(vars[i].key,strlen(vars[i].key),true) == i);
 }
 
 static const char *lookup(const char *key) {
@@ -446,8 +487,8 @@ static const char *lookup(const char *key) {
     }
     if (key[0] >= '0' && key[0] <= '9' && !key[1])
         return key[0]-'0' < nargs ? args[key[0]-'0'] : "";
-    for (int i = 0; i < nvars; i++) if (!strcmp(vars[i].key,key)) return vars[i].value;
-    return "";
+    int i = find_var(key,strlen(key),false);
+    return i < 0 ? "" : vars[i].value;
 }
 
 static int spawn_path(char **argv, bool replace) {
@@ -455,7 +496,7 @@ static int spawn_path(char **argv, bool replace) {
     char *env[33] = {0};
     int count = 0;
     for (int i = 0; i < nvars; i++) {
-        if (!vars[i].exported) continue;
+        if (!export_visible(i)) continue;
         if (count == 32 || strlen(vars[i].key)+strlen(vars[i].value)+2 > sizeof(storage[0])) {
             print("sh: environment too large\n");
             return -1;
@@ -700,7 +741,7 @@ typedef struct {
 
 typedef struct { bool pending; int status; } return_state_t;
 static function_t functions[MAX_FUNCTIONS];
-static int nfunctions, function_depth, source_depth;
+static int nfunctions, source_depth;
 static return_state_t *return_target;
 static int run_file(const char *path, bool sourced);
 static int run_script(int fd, const char *text, bool allow_return);
@@ -730,6 +771,8 @@ static int call_function(function_body_t *body, int argc, char **argv) {
     body->refs++;
     function_depth++;
     int rc = run_script(-1,body->text,true);
+    for (int i = nvars-1; i >= 0; i--)
+        if (vars[i].depth == function_depth) remove_var(i);
     function_depth--;
     drop_body(body);
     args = saved;
@@ -837,12 +880,35 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
                 if (n<0 || n >= (int)sizeof(pair) || assign(pair,true)) ret = 2;
             }
         }
+    } else if (!strcmp(argv[0],"local")) {
+        if (!function_depth) {
+            print("sh: local requires a function\n");
+            ret = 1;
+        } else if (argc == 1) {
+            for (int i = 0; i < nvars; i++)
+                if (vars[i].depth == function_depth) printf("%s%s%s\n",vars[i].key,
+                    vars[i].has_value ? "=" : "",vars[i].value);
+        } else {
+            for (int i = 1; i < argc; i++)
+                if (bind_var(argv[i],false,true)) {
+                    printf("sh: local: cannot declare '%s'\n",argv[i]);
+                    ret = 1;
+                }
+        }
     } else if (!strcmp(argv[0],"unset")) {
-        for (int i = 1; i < argc; i++)
-            for (int j = 0; j < nvars; j++)
-                if (!strcmp(argv[i], vars[j].key)) vars[j] = vars[--nvars];
+        for (int i = 1; i < argc; i++) {
+            int j = find_var(argv[i],strlen(argv[i]),false);
+            if (j < 0) continue;
+            if (function_depth && vars[j].depth == function_depth) {
+                vars[j].value[0] = 0;
+                vars[j].exported = vars[j].has_value = false;
+            } else {
+                remove_var(j);
+            }
+        }
     } else if (!strcmp(argv[0],"env") && argc == 1) {
-        for (int i = 0; i < nvars; i++) if (vars[i].exported) printf("%s=%s\n",vars[i].key,vars[i].value);
+        for (int i = 0; i < nvars; i++)
+            if (export_visible(i)) printf("%s=%s\n",vars[i].key,vars[i].value);
     } else if (strcmp(argv[0], "cd") == 0) {
         const char *target = (argc > 1) ? argv[1] : "/";
         if (chdir(target) != 0) {
@@ -924,6 +990,7 @@ static int execute_command_ex(int argc, char *argv[], char *redir_in, char *redi
         print("  win / tab      Tmux-style multi-window manager (tabs, multiplexer)\n");
         print("  help           Display this help guide\n");
         print("  source file    Read commands and functions into this shell\n");
+        print("  local NAME[=value]...  Declare function variables\n");
         print("  return [code]  Leave a function or a sourced file\n");
         print("  exit [code]    Exit the current shell\n");
         print("Hotkeys: Ctrl+B then c (new), n (next), p (prev), 0-7 (switch), x (close)\n");
